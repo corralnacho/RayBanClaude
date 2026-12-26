@@ -206,7 +206,6 @@ struct SettingsView: View {
 
             LabeledContent("Estado", value: viewModel.frameSourceStatus.label)
 
-            Toggle("Cámara rápida", isOn: $viewModel.config.fastCamera)
             VStack(alignment: .leading) {
                 LabeledContent("Calidad de imagen", value: "\(Int(viewModel.config.videoJPEGQuality * 100)) %")
                 Slider(value: $viewModel.config.videoJPEGQuality, in: 0.3...1.0, step: 0.05)
@@ -214,7 +213,7 @@ struct SettingsView: View {
         } header: {
             HUDLabel("Cámara")
         } footer: {
-            Text("La cámara rápida deja la cámara de los lentes prendida 45 segundos después de cada foto, para que la siguiente salga al instante. Gasta más batería. Mientras está prendida, se ve la luz de los lentes.")
+            Text("La cámara de los lentes se prende solo para la foto y se apaga enseguida: mientras está prendida, los lentes silencian la voz de Claude.")
         }
     }
 

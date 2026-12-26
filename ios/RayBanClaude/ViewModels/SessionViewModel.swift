@@ -98,10 +98,8 @@ final class SessionViewModel: ObservableObject {
     private var isPreviewingVoice = false
     /// Fingerprint of the watch frame sent last – frames that barely differ are skipped
     private var lastWatchSignature: [UInt8]?
-    /// Ticks in a row without a camera frame
-    private var watchMisses = 0
-    /// After this many ticks without a frame, a photo is taken instead
-    private let watchMissLimit = 2
+    /// While watching through the glasses: time with the camera off between two photos, to listen and to speak
+    private static let watchPause: TimeInterval = 4
     /// "PC unreachable" was already said for the current outage
     private var announcedUnreachable = false
     static let unreachableAnnouncement = "Perdí la conexión con la PC."
@@ -176,7 +174,7 @@ final class SessionViewModel: ObservableObject {
         speechManager.bargeInEnabled = config.wakeWordEnabled
         phoneActions.memory = config.memoryEnabled ? memory : nil
         cameraManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
-        rayBanManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality, fastCamera: config.fastCamera)
+        rayBanManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
         rayBanManager.gesturesEnabled = config.glassesGestures
     }
 
@@ -234,8 +232,10 @@ final class SessionViewModel: ObservableObject {
             .sink { [weak self] text in
                 guard let self else { return }
                 self.currentTranscription = text
-                // Wake the camera while the question is still being spoken ("What does it say on the …") – saves waiting time
-                if self.speechManager.listenMode == .command, !text.isEmpty, self.wantsImage(text) {
+                // Wake the camera while the question is still being spoken ("What does it say on the …") – saves waiting time.
+                // Only on the words themselves: in live mode the very first word would do it, and the stream takes
+                // bandwidth from the microphone while the user is still talking.
+                if self.speechManager.listenMode == .command, VisionIntent.needsImage(text) {
                     self.activeSource.prepareCapture()
                 }
             }
@@ -405,7 +405,6 @@ final class SessionViewModel: ObservableObject {
         speechManager.onWakeWord = { [weak self] in
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             self?.state = .listening
-            self?.warmUpCamera()
         }
         speechManager.onSpeechFinished = { [weak self] in
             guard let self, self.state == .speaking else { return }
@@ -657,7 +656,6 @@ final class SessionViewModel: ObservableObject {
             speechManager.stopSpeaking()
             Chime.shared.play()
             startListening(noSpeechTimeout: gestureListenTimeout)
-            warmUpCamera()
         case .photo:
             speechManager.stopSpeaking()
             rayBanManager.prepareCapture() // Wake the camera before the question goes out
@@ -718,7 +716,7 @@ final class SessionViewModel: ObservableObject {
         errorMessage = nil
         goIdle() // while Claude is thinking, the app keeps responding to "Hey Claude"
         // Like Meta AI: photo only if the question needs one – otherwise the camera stays off
-        let image = wantsImage(text) ? await photoForQuestion(text) : nil
+        let image = wantsImage(text) ? await photoForQuestion() : nil
         do {
             let message = ClaudeBridge.Outgoing(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode, image: image)
             if image != nil {
@@ -786,22 +784,16 @@ final class SessionViewModel: ObservableObject {
         isLive || modeManager.activeMode.alwaysTakesPhoto || VisionIntent.needsImage(text)
     }
 
-    /// Fast camera: in modes that look at paper or a board, start the camera before the question is finished
-    private func warmUpCamera() {
-        guard config.fastCamera, activeFrameSource == .rayBan, modeManager.activeMode.isCloseUp else { return }
-        activeSource.prepareCapture()
-    }
-
     func toggleLive() { setLive(!isLive) }
 
-    /// Live mode keeps the camera on, so an answer never waits for a photo. Nothing is sent until the user asks.
+    /// Live mode: every question goes out with a fresh photo, whatever the words. The camera is not left running –
+    /// the glasses can either stream or talk, not both.
     private func setLive(_ on: Bool) {
         guard on != isLive else { return }
         liveTask?.cancel()
         liveTask = nil
         guard on else {
             isLive = false
-            rayBanManager.finishCapture()
             Chime.shared.play(.watchOff)
             transcript.append(TranscriptMessage(role: .system, text: "🎥 Modo en vivo apagado"))
             return
@@ -812,7 +804,7 @@ final class SessionViewModel: ObservableObject {
         }
         isLive = true
         Chime.shared.play(.watchOn)
-        transcript.append(TranscriptMessage(role: .system, text: "🎥 Modo en vivo: preguntame por lo que estás viendo"))
+        transcript.append(TranscriptMessage(role: .system, text: "🎥 Modo en vivo: miro lo que tenés delante con cada pregunta"))
         let deadline = Date().addingTimeInterval(Self.liveLimit)
         liveTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -822,7 +814,6 @@ final class SessionViewModel: ObservableObject {
                     self.setLive(false)
                     return
                 }
-                self.activeSource.prepareCapture() // every call extends the camera's grace period
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
@@ -870,7 +861,6 @@ final class SessionViewModel: ObservableObject {
     private func beginWatching() {
         isWatching = true
         lastWatchSignature = nil
-        watchMisses = 0
         Chime.shared.play(.watchOn)
         transcript.append(TranscriptMessage(role: .system, text: "👁 Vigilando" + (watchGoal.map { ": \($0)" } ?? "")))
         let settings = watchSettings
@@ -886,7 +876,8 @@ final class SessionViewModel: ObservableObject {
                     return
                 }
                 await self.sendWatchFrame()
-                try? await Task.sleep(nanoseconds: UInt64(self.watchSettings.intervalSeconds * 1_000_000_000))
+                let pause = self.activeFrameSource == .rayBan ? max(self.watchSettings.intervalSeconds, Self.watchPause) : self.watchSettings.intervalSeconds
+                try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
             }
         }
     }
@@ -909,7 +900,7 @@ final class SessionViewModel: ObservableObject {
     /// One tick: fetch a frame, downscale it, and send it only if the picture changed noticeably.
     /// The frame is processed in memory and discarded – nothing is stored on the phone.
     private func sendWatchFrame() async {
-        guard isConnected, !isProcessing, !speechManager.isSpeaking else { return }
+        guard isConnected, !isProcessing, !speechManager.isSpeaking, speechManager.listenMode != .command else { return }
         guard let frame = await watchFrame(),
               let prepared = WatchFrame.prepare(frame, maxDimension: watchSettings.maxDimension) else { return }
         if let last = lastWatchSignature,
@@ -926,28 +917,15 @@ final class SessionViewModel: ObservableObject {
         }
     }
 
-    /// Current camera frame. On the glasses the stream is kept awake between ticks; if no frame
-    /// arrives for a while, a photo is taken instead.
+    /// Current picture for a watch tick: iPhone → running frame, glasses → a single photo
     private func watchFrame() async -> Data? {
-        activeSource.prepareCapture()
-        if let frame = activeSource.consumeFrame() {
-            watchMisses = 0
-            return frame
-        }
-        watchMisses += 1
-        guard watchMisses >= watchMissLimit else { return nil }
-        watchMisses = 0
+        if activeFrameSource == .iPhone { return activeSource.consumeFrame() }
+        // One photo at a time with the camera off in between, so the user can still talk to Claude
         return await activeSource.capturePhoto()
     }
 
     /// Photo for a question: iPhone viewfinder → current frame; glasses → briefly turn the camera on, take a photo, turn it off again
-    private func photoForQuestion(_ text: String) async -> Data? {
-        // Camera already running: its live image is there at once. Small print and boards still get a real photo.
-        if activeFrameSource == .rayBan, config.fastCamera || isLive, activeSource.isRunning,
-           !modeManager.activeMode.isCloseUp, !VisionIntent.needsDetail(text), let frame = activeSource.consumeFrame() {
-            lastPhoto = (frame, Date())
-            return PhotoScaler.shrink(frame)
-        }
+    private func photoForQuestion() async -> Data? {
         if activeFrameSource == .iPhone, let frame = activeSource.consumeFrame() {
             lastPhoto = (frame, Date())
             return frame
@@ -1049,6 +1027,7 @@ final class SessionViewModel: ObservableObject {
     }
 
     private func speak(_ text: String) {
+        rayBanManager.finishCapture() // the glasses stay silent while their camera runs
         speechManager.stopListening()
         state = .speaking
         speechManager.speak(text)

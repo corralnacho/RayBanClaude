@@ -32,6 +32,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     @Published private(set) var latestFrame: Data?
     @Published private(set) var latestImage: UIImage?
     @Published private(set) var isRunning: Bool = false
+    /// The photo taken last, shown on the main screen
+    @Published private(set) var lastPhotoImage: UIImage?
     @Published private(set) var connectionStatus: FrameSourceStatus = .disconnected
     @Published private(set) var frameCount: Int = 0
     let sourceType: FrameSourceType = .rayBan
@@ -119,17 +121,16 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private let hfpSettleDelay: UInt64 = 2_000_000_000       // 2 s according to the Meta docs
     private let photoTimeout: UInt64 = 12_000_000_000         // 12 s
     /// How long the camera stays on after a photo (for quick follow-up questions), then it switches off
-    private var cameraKeepAlive: UInt64 { fastCamera ? 45_000_000_000 : 15_000_000_000 } // 45 s / 15 s
-    /// Camera no longer needed (live mode switched off): release it almost at once
-    private let quickRelease: UInt64 = 1_000_000_000          // 1 s
-    /// Keep the camera warm longer and wait less before a photo (Settings → Cámara rápida)
-    private var fastCamera = true
+    /// Only for a camera that was woken early and then not used. After a photo it is released at once: while a
+    /// stream runs, the glasses mute everything the app plays (Meta issues #256, #358) and the microphone
+    /// competes with the video for the same Bluetooth link (#260) – no answer is heard, no question gets through.
+    private let cameraKeepAlive: UInt64 = 8_000_000_000       // 8 s
     /// Wait at most this long for a running stream
     private let streamReadyTimeout: TimeInterval = 15
     /// Camera restart on the running session – then fall back: rebuild the session
     private let cameraRestartTimeout: TimeInterval = 8
     /// Let the exposure settle briefly after the camera starts
-    private var exposureSettleDelay: UInt64 { fastCamera ? 200_000_000 : 400_000_000 } // 0.2 s / 0.4 s
+    private let exposureSettleDelay: UInt64 = 400_000_000      // 0.4 s
     /// A photo that is nearly black is retried this many times, after `blackRetryDelay`
     private let blackPhotoRetries = 2
     private let blackRetryDelay: UInt64 = 1_000_000_000        // 1 s
@@ -160,8 +161,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// Status without a running camera
     private var restingStatus: FrameSourceStatus { sessionPaused ? .error(Self.pausedMessage) : .standby }
 
-    func configure(frameInterval: TimeInterval = 1.0, jpegQuality: CGFloat = 0.85, fastCamera: Bool = true) {
-        self.fastCamera = fastCamera
+    func configure(frameInterval: TimeInterval = 1.0, jpegQuality: CGFloat = 0.85) {
         gate.update(frameInterval: frameInterval, jpegQuality: jpegQuality)
     }
 
@@ -259,14 +259,22 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
     }
 
-    /// The camera is not needed any longer – don't wait for the grace period
+    /// Switch the camera off right now, so the glasses play audio and listen again
     func finishCapture() {
-        guard isArmed, camera != nil || startTask != nil else { return }
-        scheduleIdleStop(after: quickRelease)
+        idleStopTask?.cancel()
+        idleStopTask = nil
+        guard camera != nil || startTask != nil else { return }
+        startTask?.cancel()
+        startTask = nil
+        if keepsSession {
+            stopCamera(status: restingStatus)
+        } else {
+            teardown(status: isArmed ? .standby : .disconnected)
+        }
     }
 
     /// Trigger a photo directly on the glasses (sharper than a video frame). Starts the camera on
-    /// demand and switches it off again after a short grace period.
+    /// demand and switches it off again as soon as the photo is there.
     func capturePhoto() async -> Data? {
         guard isArmed else { return nil }
         if !isRunning {
@@ -285,7 +293,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             try? await Task.sleep(nanoseconds: blackRetryDelay)
             photo = await takePhoto()
         }
-        scheduleIdleStop()
+        finishCapture()
+        lastPhotoImage = photo.flatMap(UIImage.init(data:)) ?? lastPhotoImage
         return photo
     }
 
@@ -341,11 +350,10 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     }
 
     /// After the grace period without another photo: release the camera (and the session too, without gestures)
-    private func scheduleIdleStop(after delay: UInt64? = nil) {
+    private func scheduleIdleStop() {
         idleStopTask?.cancel()
-        let wait = delay ?? cameraKeepAlive
-        idleStopTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: wait)
+        idleStopTask = Task { [weak self, cameraKeepAlive] in
+            try? await Task.sleep(nanoseconds: cameraKeepAlive)
             guard !Task.isCancelled, let self, self.isArmed else { return }
             self.startTask?.cancel()
             self.startTask = nil

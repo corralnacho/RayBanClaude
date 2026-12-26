@@ -822,7 +822,7 @@ struct RayBanLayer: View {
     var body: some View {
         ZStack {
             RayBanVideoView(rayBanManager: rayBanManager)
-            if rayBanManager.latestImage == nil {
+            if rayBanManager.latestImage == nil && rayBanManager.lastPhotoImage == nil {
                 HUDBackdrop()
                 VStack(spacing: 18) {
                     lens
@@ -898,7 +898,7 @@ struct RayBanVideoView: UIViewRepresentable {
     /// Called on every new frame (this used to run on a display link,
     /// which created a task per screen frame).
     func updateUIView(_ uiView: UIImageView, context: Context) {
-        uiView.image = rayBanManager.latestImage
+        uiView.image = rayBanManager.latestImage ?? rayBanManager.lastPhotoImage
     }
 }
 

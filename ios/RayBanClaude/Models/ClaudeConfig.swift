@@ -32,8 +32,6 @@ struct ClaudeConfig: Codable, Equatable {
     var voiceIdentifier: String = ""
     /// Speaking rate as AVSpeechUtterance expects it (0.5 = normal)
     var voiceRate: Double = ClaudeConfig.normalVoiceRate
-    /// Keep the glasses' camera warm and use its live image for simple questions – faster, uses more battery
-    var fastCamera: Bool = true
 
     static let normalVoiceRate = 0.5
     static let voiceRates = 0.36...0.62
@@ -64,7 +62,7 @@ struct ClaudeConfig: Codable, Equatable {
         case speechPauseThreshold, speechLanguage, autoListen, wakeWordEnabled
         case memoryEnabled, listenWhenLocked, keepScreenOn
         case glassesGestures
-        case followUpSeconds, voiceIdentifier, voiceRate, fastCamera, settingsVersion
+        case followUpSeconds, voiceIdentifier, voiceRate, settingsVersion
     }
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
@@ -146,7 +144,6 @@ extension ClaudeConfig {
         followUpSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .followUpSeconds) ?? defaults.followUpSeconds
         voiceIdentifier = try c.decodeIfPresent(String.self, forKey: .voiceIdentifier) ?? defaults.voiceIdentifier
         voiceRate = try c.decodeIfPresent(Double.self, forKey: .voiceRate) ?? defaults.voiceRate
-        fastCamera = try c.decodeIfPresent(Bool.self, forKey: .fastCamera) ?? defaults.fastCamera
         let version = try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 1
         if version < Self.currentVersion, speechPauseThreshold == Self.oldSpeechPause {
             speechPauseThreshold = defaults.speechPauseThreshold
@@ -172,6 +169,5 @@ extension ClaudeConfig {
         try c.encode(followUpSeconds, forKey: .followUpSeconds)
         try c.encode(voiceIdentifier, forKey: .voiceIdentifier)
         try c.encode(voiceRate, forKey: .voiceRate)
-        try c.encode(fastCamera, forKey: .fastCamera)
     }
 }
