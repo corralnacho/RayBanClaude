@@ -50,6 +50,7 @@ rem Never --dangerously-skip-permissions: anything not listed here is read back 
 rem and needs your spoken "confirm".
 claude --dangerously-load-development-channels server:raybanclaude ^
   --permission-mode acceptEdits ^
+  --effort medium ^
   --allowedTools "mcp__raybanclaude__reply" "mcp__raybanclaude__edit_message" "mcp__raybanclaude__request_photo" ^
     "mcp__raybanclaude__confirm_action" "mcp__raybanclaude__save_that" "mcp__raybanclaude__set_watching" ^
     "mcp__raybanclaude__watch_pass" "mcp__raybanclaude__phone_action" "mcp__raybanclaude__remember" ^

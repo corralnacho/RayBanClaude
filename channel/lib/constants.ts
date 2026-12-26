@@ -72,10 +72,17 @@ export const MAX_NOTE_CHARS = 2000
 export const MAX_WATCH_GOAL_CHARS = 300
 /** If Claude neither replies nor passes on a watch frame within this time, the next frame is let through. */
 export const WATCH_REPLY_TIMEOUT_MS = 45_000
-export const WATCH_INTERVAL_SECONDS = { fallback: 5, min: 2, max: 60 } as const
+export const WATCH_INTERVAL_SECONDS = { fallback: 2, min: 1, max: 60 } as const
 export const WATCH_TIMEOUT_MINUTES = { fallback: 10, min: 1, max: 10 } as const
 export const WATCH_MAX_DIMENSION = { fallback: 768, min: 256, max: 1568 } as const
 export const WATCH_MIN_CHANGE_PERCENT = { fallback: 6, min: 0, max: 100 } as const
+
+// ── Short connection drops ─────────────────────────────────────────────────
+/** A reply that finds no app connected is kept this long and delivered when the app is back. */
+export const HELD_REPLY_TTL_MS = 180_000
+export const MAX_HELD_REPLIES = 5
+/** Message ids remembered, so a question the app sends twice after a drop reaches Claude once. */
+export const MAX_SEEN_IDS = 100
 
 // ── Spoken confirmation ────────────────────────────────────────────────────
 /** The only word that approves a risky action. Anything else is a no. */

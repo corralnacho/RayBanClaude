@@ -669,6 +669,31 @@ function requireClients(): void {
   if (!clients.size) throw new Error('No app connected – nothing can be delivered. Please open the app.')
 }
 
+// ── Short connection drops: nothing gets lost ─────────────────────────────────
+const heldReplies: { readonly at: number; readonly message: WireOut }[] = []
+const seenIds = new Set<string>()
+
+/** Replies wait here while the phone changes networks; `flushHeldReplies` delivers them. */
+function holdReply(message: WireOut): void {
+  heldReplies.push({ at: Date.now(), message })
+  heldReplies.splice(0, Math.max(0, heldReplies.length - C.MAX_HELD_REPLIES))
+  log('⏸ No app connected – the reply is delivered when it is back')
+}
+
+function flushHeldReplies(ws: Socket): void {
+  const fresh = heldReplies.splice(0).filter(held => Date.now() - held.at < C.HELD_REPLY_TTL_MS)
+  fresh.forEach(held => ws.send(JSON.stringify(held.message)))
+}
+
+/** true the first time an id is seen */
+function rememberId(id: string): boolean {
+  if (seenIds.has(id)) return false
+  seenIds.add(id)
+  const [oldest] = seenIds
+  if (seenIds.size > C.MAX_SEEN_IDS && oldest) seenIds.delete(oldest)
+  return true
+}
+
 const NOT_CONFIRMED = `NOT CONFIRMED – the user did not say "${C.CONFIRM_WORD}". Nothing may be done. Do not retry or ask again unless the user brings it up.`
 
 /** Phone actions that reach other people – read back by the server itself, whatever Claude does. */
@@ -703,17 +728,19 @@ const TOOL_HANDLERS: Readonly<Record<string, (args: ToolArgs) => Promise<ToolRes
   async reply(args) {
     const text = cleanText(args.text, C.MAX_REPLY_CHARS)
     if (!text) throw new Error('text must not be empty')
-    requireClients()
     const id = nextId()
     const files = stageAttachments(args.files)
     const replyTo = isValidId(args.reply_to) ? args.reply_to : undefined
     const isWatch = !!replyTo && replyTo === watch.busyId
-    const sent = broadcast({ type: 'reply', id, text, reply_to: replyTo, watch: isWatch || undefined, files: files.length ? files : undefined })
+    const message = { type: 'reply', id, text, reply_to: replyTo, watch: isWatch || undefined, files: files.length ? files : undefined } as const
+    const sent = broadcast(message)
+    if (!sent && !isWatch) holdReply(message)
     // Claude has seen the frame it is answering – it is not needed on disk any longer
     if (replyTo) discardFrame(replyTo)
     if (isWatch) clearWatchFrame()
     logActivity({ direction: 'out', source: 'claude', text })
     log(`→ Reply to ${sent} app(s): ${preview(text)}`)
+    if (!sent) return textResult(`The phone is reconnecting. Reply ${id} is kept and delivered when it is back – do not send it again.`)
     return textResult(`sent ${id}${files.length ? ` (${files.length} attachment(s))` : ''}`)
   },
 
@@ -912,6 +939,11 @@ function userContent(msg: Inbound): string {
 }
 
 function deliver(msg: Inbound): void {
+  // Sent again after a connection drop: confirm it, but do not ask Claude twice
+  if (!rememberId(msg.id)) {
+    broadcast({ type: 'ack', id: msg.id })
+    return
+  }
   const content = msg.watch ? watchPrompt() : userContent(msg)
 
   // meta keys only from letters/digits/_ – Claude Code silently drops others
@@ -1246,6 +1278,7 @@ function serve(hostname: string): BunServer<WsData> {
           type: 'status', status: 'connected', version: C.VERSION, confirm_word: C.CONFIRM_WORD,
           watch: watchWire(config.watch), phone_actions: config.phoneActions,
         } satisfies WireOut))
+        flushHeldReplies(ws)
       },
       close(ws) {
         clients.delete(ws)

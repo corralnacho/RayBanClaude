@@ -135,7 +135,7 @@ describe('Allowed folders (glasses.config.json)', () => {
   test('without a config file only this repository is allowed', () => {
     const config = loadConfig(join(projects, 'missing.json'), projects)
     expect(config.allowedFolders).toEqual([REPO_ROOT])
-    expect(config.watch).toEqual({ intervalSeconds: 5, timeoutMinutes: 10, maxDimension: 768, minChangePercent: WATCH_MIN_CHANGE_PERCENT.fallback })
+    expect(config.watch).toEqual({ intervalSeconds: 2, timeoutMinutes: 10, maxDimension: 768, minChangePercent: WATCH_MIN_CHANGE_PERCENT.fallback })
   })
 
   test('accepts project folders, refuses folders elsewhere, missing ones and the Projects folder as a whole', () => {

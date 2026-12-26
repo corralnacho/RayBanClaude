@@ -5,7 +5,7 @@
   ],
   "saveFolder": "C:\\Users\\YOU\\Pictures\\RayBanClaude",
   "watch": {
-    "intervalSeconds": 5,
+    "intervalSeconds": 2,
     "timeoutMinutes": 10,
     "maxDimension": 768,
     "minChangePercent": 4

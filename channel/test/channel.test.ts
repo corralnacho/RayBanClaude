@@ -596,3 +596,26 @@ describe('Lifecycle', () => {
     expect(code).toBe(0)
   })
 })
+
+describe('short connection drops', () => {
+  test('a reply without a connected app is delivered after the reconnect', async () => {
+    await waitFor(() => true, 'settle')
+    await Bun.sleep(POLL_MS)
+    const result = await rpc('tools/call', { name: 'reply', arguments: { text: 'Kept for you' } })
+    expect(JSON.stringify(result)).toContain('kept and delivered')
+    const { ws, inbox } = await openSocket()
+    await waitFor(() => inbox.find(m => m.type === 'reply' && m.text === 'Kept for you'), 'held reply')
+    ws.close()
+  })
+
+  test('a question sent twice reaches Claude once, but is confirmed both times', async () => {
+    const { ws, inbox } = await openSocket()
+    const question = JSON.stringify({ type: 'message', id: 'ios-twice', text: 'Only once please', source: 'iphone' })
+    ws.send(question)
+    ws.send(question)
+    await waitFor(() => inbox.filter(m => m.type === 'ack' && m.id === 'ios-twice').length === ONE_OCCURRENCE_PARTS || undefined, 'two acks')
+    const seen = received.filter(m => m.method === 'notifications/claude/channel' && String(m.params?.content).includes('Only once please'))
+    expect(seen).toHaveLength(1)
+    ws.close()
+  })
+})
