@@ -9,7 +9,7 @@ enum VisionIntent {
     /// Whole words that imply an image (“sieh mal”, “lies vor”, “look”) – not “sieht” as in “Wie sieht das Wetter aus?” (“What's the weather like?”)
     private static let visualWords: Set<String> = [
         "sieh", "siehst", "seht", "lies", "liest", "bild", "bilder", "qr", "look", "see", "read",
-        "mira", "mirá", "mire", "mirame", "miren", "lee", "leé", "lea", "imagen", "imágenes",
+        "mira", "mirá", "mire", "mirame", "miren", "lee", "leé", "lea", "imagen", "imágenes", "ves", "viendo",
     ]
 
     /// Word prefixes that almost always imply an image (“schau” also matches “schaust”, “describ” matches “describe”)

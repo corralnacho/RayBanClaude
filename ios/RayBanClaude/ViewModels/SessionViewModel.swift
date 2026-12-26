@@ -273,6 +273,7 @@ final class SessionViewModel: ObservableObject {
             self.transcript[index].delivered = true
             self.armWatchdog(replyTimeout: true)
         }
+        bridge.onPhotoProgress = { [weak self] text in self?.photoNote("⚠️ \(text)") }
         bridge.onCaptureRequest = { [weak self] id, reason in
             Task { await self?.handleCaptureRequest(id: id, reason: reason) }
         }
@@ -607,8 +608,13 @@ final class SessionViewModel: ObservableObject {
         // Like Meta AI: photo only if the question needs one – otherwise the camera stays off
         let image = VisionIntent.needsImage(text) ? await photoForQuestion() : nil
         do {
-            armWatchdog(replyTimeout: false)
-            try await bridge.send(.init(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode, image: image))
+            let message = ClaudeBridge.Outgoing(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode, image: image)
+            if image != nil {
+                try await deliverPhoto(message)
+            } else {
+                armWatchdog(replyTimeout: false)
+                try await bridge.send(message)
+            }
         } catch {
             errorMessage = error.localizedDescription
             finishProcessing()
@@ -757,15 +763,61 @@ final class SessionViewModel: ObservableObject {
     /// Take a fresh photo and remember it as "the photo from just now". Glasses first – if they can't right now,
     /// the iPhone camera steps in (if the app is open).
     private func takePhoto() async -> Data? {
-        var captured = await activeSource.capturePhoto()
-        if captured == nil, activeFrameSource == .rayBan, let fallback = await iPhoneFallbackPhoto() {
-            notice = "Glasses not ready – photo with the iPhone camera"
-            captured = fallback
+        let fromGlasses = activeFrameSource == .rayBan
+        photoNote(fromGlasses ? "📷 Taking a photo with the glasses …" : "📷 Taking a photo with the iPhone …")
+        var captured = await captureWithLimit()
+        if captured == nil, fromGlasses {
+            photoNote("⚠️ No photo from the glasses (\(rayBanManager.connectionStatus.label))")
+            if let fallback = await iPhoneFallbackPhoto() {
+                notice = "Glasses not ready – photo with the iPhone camera"
+                photoNote("📷 Using the iPhone camera instead")
+                captured = fallback
+            }
         }
-        guard let photo = captured else { return nil }
-        lastPhoto = (photo, Date())
-        transcript.append(TranscriptMessage(role: .system, text: "📸 Photo sent to Claude"))
+        guard let original = captured else { return nil }
+        let photo = PhotoScaler.shrink(original)
+        lastPhoto = (original, Date())
+        photoNote("📸 Photo ready (\(photo.count / 1000) KB) – sending …")
         return photo
+    }
+
+    /// Longest time a photo may take before the app goes on without it
+    private static let captureLimit: TimeInterval = 60
+
+    @MainActor
+    private final class CaptureResult {
+        var photo: Data?
+        var isDone = false
+    }
+
+    /// Takes the photo, but never waits forever: a request stuck in the glasses SDK used to leave Claude without an answer
+    private func captureWithLimit() async -> Data? {
+        let source = activeSource
+        let result = CaptureResult()
+        Task { @MainActor in
+            result.photo = await source.capturePhoto()
+            result.isDone = true
+        }
+        let deadline = Date().addingTimeInterval(Self.captureLimit)
+        while !result.isDone, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return result.photo
+    }
+
+    /// Send a message with a photo and say in the conversation how it went
+    private func deliverPhoto(_ message: ClaudeBridge.Outgoing) async throws {
+        do {
+            try await bridge.sendPhoto(message)
+            photoNote("✅ Photo delivered to the PC")
+        } catch {
+            photoNote("❌ Photo not delivered: \(error.localizedDescription)")
+            throw error
+        }
+    }
+
+    private func photoNote(_ text: String) {
+        transcript.append(TranscriptMessage(role: .system, text: text))
     }
 
     /// Fallback photo with the iPhone camera (only when the app is in the foreground – otherwise iOS blocks the camera)
@@ -840,9 +892,14 @@ final class SessionViewModel: ObservableObject {
         if photo == nil { notice = "Photo not possible – glasses ready?" }
         do {
             // Reply even without a photo – otherwise Claude waits in vain
-            try await bridge.send(.init(id: "photo-\(UUID().uuidString.prefix(8))",
-                                        text: photo == nil ? "(Photo not possible – camera not ready)" : "",
-                                        source: activeFrameSource, mode: modeManager.activeMode, image: photo, inReplyTo: id))
+            let message = ClaudeBridge.Outgoing(id: "photo-\(UUID().uuidString.prefix(8))",
+                                                text: photo == nil ? "(Photo not possible – camera not ready)" : "",
+                                                source: activeFrameSource, mode: modeManager.activeMode, image: photo, inReplyTo: id)
+            if photo == nil {
+                try await bridge.send(message)
+            } else {
+                try await deliverPhoto(message)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -44,6 +44,11 @@ final class ClaudeBridge: NSObject, ObservableObject {
     var onReply: ((Reply) -> Void)?
     var onEdit: ((_ id: String, _ text: String) -> Void)?
     var onAck: ((String) -> Void)?
+    /// What happens to a photo on its way to the PC (shown in the conversation)
+    var onPhotoProgress: ((String) -> Void)?
+    /// Message ids whose delivery confirmation `sendPhoto` is waiting for / has received
+    private var awaitedAcks: Set<String> = []
+    private var receivedAcks: Set<String> = []
     var onCaptureRequest: ((_ id: String, _ reason: String?) -> Void)?
     var onPermissionRequest: ((PermissionRequest) -> Void)?
     var onPermissionResolved: ((String) -> Void)?
@@ -246,7 +251,10 @@ final class ClaudeBridge: NSObject, ObservableObject {
         case "watch":
             reportWatch(json)
         case "ack":
-            if let id = json["id"] as? String { onAck?(id) }
+            if let id = json["id"] as? String {
+                if awaitedAcks.contains(id) { receivedAcks.insert(id) }
+                onAck?(id)
+            }
         case "reply":
             let files = (json["files"] as? [[String: Any]] ?? []).compactMap { f -> Attachment? in
                 guard let name = f["name"] as? String, let url = f["url"] as? String else { return nil }
@@ -400,6 +408,10 @@ final class ClaudeBridge: NSObject, ObservableObject {
                 print("[Connection] Upload failed, sending via WebSocket: \(error.localizedDescription)")
             }
         }
+        try await sendJSON(webSocketPayload(for: message))
+    }
+
+    private func webSocketPayload(for message: Outgoing) -> [String: Any] {
         var payload: [String: Any] = [
             "type": "message",
             "id": message.id,
@@ -411,7 +423,71 @@ final class ClaudeBridge: NSObject, ObservableObject {
         if let image = message.image { payload["image"] = image.base64EncodedString() }
         if let reply = message.inReplyTo { payload["in_reply_to"] = reply }
         if message.isWatch { payload["watch"] = true }
-        try await sendJSON(payload)
+        return payload
+    }
+
+    /// Delivers a photo and does not give up at the first problem: while the glasses transfer it, the iPhone may
+    /// change networks, so a single attempt can get lost. Upload to each address, then the WebSocket –
+    /// it only counts once the PC has confirmed it.
+    func sendPhoto(_ message: Outgoing) async throws {
+        guard let image = message.image else {
+            try await send(message)
+            return
+        }
+        var lastError: Error = BridgeError.notConnected
+        for host in candidateHosts where !host.isEmpty {
+            guard await waitUntilConnected(seconds: photoReconnectWait) else { continue }
+            do {
+                try await upload(message, image: image, host: host)
+                return
+            } catch {
+                lastError = error
+                onPhotoProgress?("Upload to \(host) failed: \(error.localizedDescription)")
+            }
+        }
+        guard await waitUntilConnected(seconds: photoReconnectWait) else { throw lastError }
+        if await sendConfirmed(message) { return }
+        // The socket looks open but nothing gets through – start over with a fresh one, once
+        onPhotoProgress?("No confirmation from the PC – reconnecting")
+        connectionLost()
+        guard await waitUntilConnected(seconds: photoReconnectWait) else { throw lastError }
+        guard await sendConfirmed(message) else { throw lastError }
+    }
+
+    /// Longest wait for a lost connection to come back while a photo is waiting
+    private var photoReconnectWait: TimeInterval { 25 }
+    /// Longest wait for the PC to confirm a photo sent over the WebSocket
+    private var photoAckWait: TimeInterval { 20 }
+
+    private func waitUntilConnected(seconds: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while state != .connected, Date() < deadline {
+            guard !isManualDisconnect, authFailure == nil else { return false }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return state == .connected
+    }
+
+    /// Sends over the WebSocket and waits for the delivery confirmation. Never hangs, even if the socket is dead.
+    private func sendConfirmed(_ message: Outgoing) async -> Bool {
+        awaitedAcks.insert(message.id)
+        defer {
+            awaitedAcks.remove(message.id)
+            receivedAcks.remove(message.id)
+        }
+        let payload = webSocketPayload(for: message)
+        Task { [weak self] in
+            do {
+                try await self?.sendJSON(payload)
+            } catch {
+                print("[Connection] Sending the photo failed: \(error.localizedDescription)")
+            }
+        }
+        let deadline = Date().addingTimeInterval(photoAckWait)
+        while !receivedAcks.contains(message.id), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return receivedAcks.contains(message.id)
     }
 
     /// Live watching on (with what to watch for) / off
@@ -450,8 +526,10 @@ final class ClaudeBridge: NSObject, ObservableObject {
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
-    private func upload(_ message: Outgoing, image: Data) async throws {
-        guard let url = activeConfig.uploadURL else { throw BridgeError.notConfigured }
+    /// `host`: upload to this address of the PC instead of the one currently in use
+    private func upload(_ message: Outgoing, image: Data, host: String? = nil) async throws {
+        let target = host.map { config.using(host: $0) } ?? activeConfig
+        guard let url = target.uploadURL else { throw BridgeError.notConfigured }
         var request = authorizedRequest(url)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
@@ -473,7 +551,13 @@ final class ClaudeBridge: NSObject, ObservableObject {
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         request.httpBody = body
 
-        let (_, response) = try await URLSession.shared.data(for: request)
+        // A limit for the whole upload: the request timeout alone starts over with every byte that trickles through
+        let limits = URLSessionConfiguration.ephemeral
+        limits.timeoutIntervalForRequest = 15
+        limits.timeoutIntervalForResource = 25
+        let session = URLSession(configuration: limits)
+        defer { session.finishTasksAndInvalidate() }
+        let (_, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         // The server responds with 202 (previously only 204 was accepted)
         guard (200...299).contains(status) else { throw BridgeError.http(status) }
