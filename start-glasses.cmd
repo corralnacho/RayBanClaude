@@ -53,7 +53,7 @@ claude --dangerously-load-development-channels server:raybanclaude ^
   --allowedTools "mcp__raybanclaude__reply" "mcp__raybanclaude__edit_message" "mcp__raybanclaude__request_photo" ^
     "mcp__raybanclaude__confirm_action" "mcp__raybanclaude__save_that" "mcp__raybanclaude__set_watching" ^
     "mcp__raybanclaude__watch_pass" "mcp__raybanclaude__phone_action" "mcp__raybanclaude__remember" ^
-    "mcp__raybanclaude__forget" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git add:*)" ^
+    "mcp__raybanclaude__forget" "WebSearch" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git add:*)" ^
     "Bash(git commit:*)" "Bash(ls:*)" "Bash(bun test:*)" "Bash(npm test:*)" "Bash(pytest:*)" ^
   %ADD_DIRS% %*
 endlocal
