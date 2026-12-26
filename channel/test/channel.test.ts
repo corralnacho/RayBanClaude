@@ -8,6 +8,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'os'
 import { join } from 'path'
 import type { Subprocess } from 'bun'
+import { Chess } from 'chess.js'
+import { viewRows } from '../lib/chess.ts'
+import type { Side } from '../lib/chess.ts'
 
 const TEST_PORT = 18797
 const BASE = `http://127.0.0.1:${TEST_PORT}`
@@ -147,13 +150,13 @@ afterAll(() => {
 })
 
 describe('MCP side', () => {
-  test('reports channel and permission capabilities as well as ten tools', async () => {
+  test('reports channel and permission capabilities as well as all tools', async () => {
     const init = received.find(m => m.id === 1)?.result ?? {}
     const caps = (init.capabilities ?? {}) as Record<string, Record<string, unknown>>
     expect(caps.experimental?.['claude/channel']).toEqual({})
     expect(caps.experimental?.['claude/channel/permission']).toEqual({})
     const tools = (await rpc('tools/list')).tools as { name: string }[]
-    expect(tools.map(t => t.name).sort()).toEqual(['confirm_action', 'edit_message', 'forget', 'phone_action', 'remember', 'reply', 'request_photo', 'save_that', 'set_watching', 'watch_pass', 'weather'])
+    expect(tools.map(t => t.name).sort()).toEqual(['chess_best_move', 'chess_board', 'confirm_action', 'edit_message', 'forget', 'phone_action', 'remember', 'reply', 'request_photo', 'save_notes', 'save_that', 'set_watching', 'watch_pass', 'weather'])
   })
 })
 
@@ -583,6 +586,110 @@ describe('short connection drops', () => {
     const seen = received.filter(m => m.method === 'notifications/claude/channel' && String(m.params?.content).includes('Only once please'))
     expect(seen).toHaveLength(1)
     ws.close()
+  })
+})
+
+describe('Chess', () => {
+  const chess = { inbox: [] as Record<string, unknown>[], shots: 0 }
+  const events = (event: string): Record<string, unknown>[] => chess.inbox.filter(m => m.type === 'chess' && m.event === event)
+  const fenAfter = (...moves: string[]): string => {
+    const game = new Chess()
+    moves.forEach(move => game.move(move))
+    return game.fen()
+  }
+
+  /** The app uploads a picture, Claude reads it, the app gets the answer to exactly this picture. */
+  async function look(fen: string | null, bottom: Side): Promise<Record<string, unknown>> {
+    chess.shots++
+    const id = `chess-${chess.shots}`
+    const form = new FormData()
+    form.set('id', id)
+    form.set('chess', '1')
+    form.set('source', 'rayban')
+    form.set('image', new Blob([FAKE_JPEG], { type: 'image/jpeg' }), 'photo.jpg')
+    expect((await authed('/upload', { method: 'POST', body: form })).status).toBe(HTTP_ACCEPTED)
+    const params = await notification('notifications/claude/channel', p => (p.meta as Record<string, string>)?.message_id === id)
+    expect(String(params.content)).toContain('call chess_board once')
+    const path = (params.meta as Record<string, string>).file_path
+    expect(existsSync(path)).toBe(true)
+    const args = fen ? { visible: true, rows: viewRows(fen, bottom) } : { visible: false }
+    const result = await rpc('tools/call', { name: 'chess_board', arguments: args })
+    expect(result.isError).toBeFalsy()
+    expect(existsSync(path)).toBe(false)
+    return waitFor(() => chess.inbox.find(m => m.type === 'chess' && m.frame === id), `answer to ${id}`)
+  }
+
+  test('follows a game with black and says only the move', async () => {
+    const { ws, inbox } = await openSocket()
+    chess.inbox = inbox
+    ws.send(JSON.stringify({ type: 'chess_start', color: 'b' }))
+    await waitFor(() => events('started')[0], 'started')
+    // White has not moved yet: nothing to say
+    expect((await look(fenAfter(), 'b')).say).toBeUndefined()
+    const move = await look(fenAfter('e4'), 'b')
+    expect(move.event).toBe('move')
+    expect(String(move.say)).toMatch(/^(Peón|Caballo) (de|desde) \S+ (siete|ocho) (a|hasta) \S+ (cinco|seis)$/) // eslint-disable-line ts-patterns/no-inline-regex
+    // Own move played, then the same picture again: silence
+    expect((await look(fenAfter('e4', 'e5'), 'b')).say).toBeUndefined()
+    expect((await look(fenAfter('e4', 'e5'), 'b')).say).toBeUndefined()
+    expect((await look(fenAfter('e4', 'e5', 'Nf3'), 'b')).event).toBe('move')
+    expect(inbox.some(m => m.type === 'reply')).toBe(false)
+    ws.close()
+  })
+
+  test('says that the board is not visible only when it keeps happening', async () => {
+    const { ws, inbox } = await openSocket()
+    chess.inbox = inbox
+    expect((await look(null, 'b')).say).toBeUndefined()
+    expect((await look(null, 'b')).say).toBeUndefined()
+    expect((await look(null, 'b')).say).toBe('No veo el tablero.')
+    expect((await look(null, 'b')).say).toBeUndefined()
+    ws.close()
+  })
+
+  test('announces the end, then reviews the game', async () => {
+    const { ws, inbox } = await openSocket()
+    chess.inbox = inbox
+    ws.send(JSON.stringify({ type: 'chess_start', color: 'b' }))
+    await waitFor(() => events('started')[0], 'started')
+    const line = ['e4', 'e5', 'Bc4', 'Nc6', 'Qh5', 'Nf6', 'Qxf7#']
+    await look(fenAfter(...line.slice(0, 1)), 'b')
+    await look(fenAfter(...line.slice(0, 3)), 'b')
+    await look(fenAfter(...line.slice(0, 5)), 'b')
+    expect((await look(fenAfter(...line), 'b')).say).toBe('Jaque mate. Perdiste.')
+    ws.send(JSON.stringify({ type: 'chess_stop', review: true }))
+    const review = await waitFor(() => events('review')[0], 'review')
+    expect(String(review.say)).toContain('En tu jugada 3 moviste caballo')
+    ws.close()
+  })
+
+  test('a picture without a game tells the app that nothing is running', async () => {
+    const { ws, inbox } = await openSocket()
+    ws.send(JSON.stringify({ id: 'chess-late', chess: true, source: 'rayban', image: Buffer.from(FAKE_JPEG).toString('base64') }))
+    await waitFor(() => inbox.find(m => m.type === 'chess' && m.event === 'stopped'), 'stopped')
+    expect(received.some(m => (m.params?.meta as Record<string, string> | undefined)?.message_id === 'chess-late')).toBe(false)
+    ws.close()
+  })
+
+  test('chess_best_move answers a single question', async () => {
+    const rows = viewRows('5r1k/6pp/8/8/8/8/6PP/5R1K b - - 0 1', 'b')
+    const result = await rpc('tools/call', { name: 'chess_best_move', arguments: { rows, bottom: 'black' } })
+    expect(JSON.stringify(result)).toContain('Torre de efe ocho a efe uno.')
+    const wrong = await rpc('tools/call', { name: 'chess_best_move', arguments: { rows: Array(8).fill('........'), bottom: 'white' } })
+    expect(wrong.isError).toBe(true)
+  })
+})
+
+describe('School notes', () => {
+  test('are sorted by subject, stay inside the save folder and add up during a day', async () => {
+    const note = { subject: '../Historia', title: 'Revolución: Mayo', text: 'Primera Junta' }
+    await rpc('tools/call', { name: 'save_notes', arguments: note })
+    await rpc('tools/call', { name: 'save_notes', arguments: { ...note, text: 'Segunda parte' } })
+    const folder = join(saveFolder, 'Apuntes', 'Historia')
+    const [file, ...others] = readdirSync(folder)
+    expect(others).toHaveLength(0)
+    expect(file).toEndWith('Revolución Mayo.md')
+    expect(readFileSync(join(folder, file ?? ''), 'utf8')).toBe('# Revolución Mayo\n\nPrimera Junta\n\n---\n\nSegunda parte\n')
   })
 })
 

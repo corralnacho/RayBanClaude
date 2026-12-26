@@ -1,0 +1,322 @@
+/**
+ * Chess for the glasses: turns what Claude reads from a photo into a position, follows the game
+ * with the rules of chess and puts moves into Spanish words. The moves come from Stockfish (engine.ts).
+ *
+ * Claude only reports which piece stands where. Which move was played is worked out here, from the
+ * legal moves – so a single misread square does not derail the game.
+ */
+
+import { Chess, DEFAULT_POSITION, validateFen } from 'chess.js'
+import type { Move } from 'chess.js'
+import {
+  BOARD_SIDE, CHESS_LONG_LINE, CHESS_MAX_MISREAD, CHESS_MAX_UNKNOWN, CHESS_MIN_LOSS, CHESS_SCORE_CAP, CHESS_WORST_MOVES,
+} from './constants.ts'
+import { BOARD_ROW, DOT_RUN, EMPTY_RUN } from './patterns.ts'
+
+export type Side = 'w' | 'b'
+/** 64 characters from a8 to h1: piece letters (white upper case), "." = empty, "?" = not readable */
+export type Placement = string
+
+const EMPTY = '.'
+const UNKNOWN = '?'
+const FILES = 'abcdefgh'
+/** Castling right, home of the king, home of the rook, and the letters both have there */
+const CASTLING = [
+  { right: 'K', king: 'e1', rook: 'h1', letters: 'KR' }, { right: 'Q', king: 'e1', rook: 'a1', letters: 'KR' },
+  { right: 'k', king: 'e8', rook: 'h8', letters: 'kr' }, { right: 'q', king: 'e8', rook: 'a8', letters: 'kr' },
+] as const
+
+export function other(side: Side): Side {
+  return side === 'w' ? 'b' : 'w'
+}
+
+export function isSide(raw: unknown): raw is Side {
+  return raw === 'w' || raw === 'b'
+}
+
+// ── Reading the board ────────────────────────────────────────────────────────
+
+/** Eight rows as seen in the picture (top to bottom, left to right). undefined = not a board. */
+export function parseRows(raw: unknown): Placement | undefined {
+  if (!Array.isArray(raw) || raw.length !== BOARD_SIDE) return undefined
+  if (!raw.every((row): row is string => typeof row === 'string' && BOARD_ROW.test(row))) return undefined
+  return raw.join('')
+}
+
+function rotated(view: Placement): Placement {
+  return [...view].reverse().join('')
+}
+
+/** White at the bottom: the picture reads like a diagram. Black at the bottom: turned by 180 degrees. */
+export function fromView(view: Placement, bottom: Side): Placement {
+  return bottom === 'w' ? view : rotated(view)
+}
+
+export function placementOf(fen: string): Placement {
+  const [board = ''] = fen.split(' ')
+  return board.replaceAll('/', '').replace(EMPTY_RUN, digits => EMPTY.repeat(Number(digits)))
+}
+
+/** The position as the user sees it, one row per line – sent along so Claude knows which pieces to expect. */
+export function viewRows(fen: string, bottom: Side): string[] {
+  const view = fromView(placementOf(fen), bottom)
+  return Array.from({ length: BOARD_SIDE }, (_, row) => view.slice(row * BOARD_SIDE, (row + 1) * BOARD_SIDE))
+}
+
+function occupant(piece: string): string {
+  if (piece === EMPTY || piece === UNKNOWN) return piece
+  return piece === piece.toUpperCase() ? 'w' : 'b'
+}
+
+function countWhere(seen: Placement, differs: (piece: string, index: number) => boolean): number {
+  return [...seen].filter((piece, index) => piece !== UNKNOWN && differs(piece, index)).length
+}
+
+/** Squares whose colour differs. Colours are read far more reliably than piece types. */
+function colourDiff(seen: Placement, expected: Placement): number {
+  return countWhere(seen, (piece, i) => occupant(piece) !== occupant(expected[i] ?? EMPTY))
+}
+
+function pieceDiff(seen: Placement, expected: Placement): number {
+  return countWhere(seen, (piece, i) => piece !== (expected[i] ?? EMPTY))
+}
+
+export function isReadable(seen: Placement): boolean {
+  return [...seen].filter(piece => piece === UNKNOWN).length <= CHESS_MAX_UNKNOWN
+}
+
+// ── From a reading to the moves that were played ─────────────────────────────
+
+interface Candidate { readonly moves: readonly Move[]; readonly placement: Placement; readonly fen: string }
+
+function step(from: Candidate): Candidate[] {
+  return new Chess(from.fen).moves({ verbose: true })
+    .map(move => ({ moves: [...from.moves, move], placement: placementOf(move.after), fen: move.after }))
+}
+
+/** What was played since `fen` (nothing, one or two moves), or undefined if the reading fits no legal line. */
+export function matchMoves(fen: string, seen: Placement, suggested = ''): { readonly moves: readonly Move[]; readonly misread: number } | undefined {
+  const now: Candidate = { moves: [], placement: placementOf(fen), fen }
+  const one = step(now)
+  const ranked = [now, ...one, ...one.flatMap(step)]
+    .map(candidate => ({ candidate, misread: colourDiff(seen, candidate.placement) }))
+    .filter(entry => entry.misread <= CHESS_MAX_MISREAD)
+    .map(entry => ({
+      ...entry,
+      pieces: pieceDiff(seen, entry.candidate.placement),
+      // Same picture either way: the shorter line first, then the one that starts with the suggested move
+      surprise: entry.candidate.moves.length * 2 - (suggested && entry.candidate.moves[0]?.lan === suggested ? 1 : 0),
+    }))
+    .sort((a, b) => a.misread - b.misread || a.pieces - b.pieces || a.surprise - b.surprise)
+  const [best, ...rest] = ranked
+  if (!best) return undefined
+  // With misread squares, another line may fit just as well – then this picture proves nothing
+  const rival = rest.find(entry => entry.misread === best.misread && entry.candidate.placement !== best.candidate.placement)
+  if (best.misread > 0 && rival) return undefined
+  return { moves: best.candidate.moves, misread: best.misread }
+}
+
+/** Moves that can explain the difference: from a square that changed, to one that changed or as a capture. */
+function plausibleSteps(from: Candidate, seen: Placement): Candidate[] {
+  const changed = (square: string): boolean => occupant(seen[squareIndex(square)] ?? EMPTY) !== occupant(from.placement[squareIndex(square)] ?? EMPTY)
+  return new Chess(from.fen).moves({ verbose: true })
+    .filter(move => changed(move.from) && (changed(move.to) || !!move.captured))
+    .map(move => ({ moves: [...from.moves, move], placement: placementOf(move.after), fen: move.after }))
+}
+
+/** A few pictures were missed: looks up to four moves ahead, but accepts only a line that fits every square. */
+export function matchLongLine(fen: string, seen: Placement): readonly Move[] | undefined {
+  if (seen.includes(UNKNOWN)) return undefined
+  const start: Candidate = { moves: [], placement: placementOf(fen), fen }
+  const { found } = Array.from({ length: CHESS_LONG_LINE }).reduce<{ readonly open: Candidate[]; readonly found?: Candidate }>(state => {
+    if (state.found) return state
+    const open = state.open.flatMap(candidate => plausibleSteps(candidate, seen))
+    const exact = open.filter(candidate => colourDiff(seen, candidate.placement) === 0)
+      .sort((a, b) => pieceDiff(seen, a.placement) - pieceDiff(seen, b.placement))
+    return { open, found: exact[0] }
+  }, { open: [start] })
+  return found?.moves
+}
+
+function squareIndex(square: string): number {
+  return (BOARD_SIDE - Number(square[1])) * BOARD_SIDE + FILES.indexOf(square[0] ?? '')
+}
+
+function boardField(placement: Placement): string {
+  return Array.from({ length: BOARD_SIDE }, (_, row) => placement.slice(row * BOARD_SIDE, (row + 1) * BOARD_SIDE)
+    .replaceAll(UNKNOWN, EMPTY)
+    .replace(DOT_RUN, run => String(run.length)))
+    .join('/')
+}
+
+function castlingField(placement: Placement): string {
+  const at = (square: string): string => placement[squareIndex(square)] ?? EMPTY
+  return CASTLING.filter(c => at(c.king) + at(c.rook) === c.letters).map(c => c.right).join('') || '-'
+}
+
+/** A complete position from a reading alone (puzzles, or when the thread of the game was lost). */
+export function fenFromPlacement(placement: Placement, turn: Side): string | undefined {
+  const build = (side: Side): string => `${boardField(placement)} ${side} ${castlingField(placement)} - 0 1`
+  if (!validateFen(build(turn)).ok) return undefined
+  const kingOf = (side: Side): string | undefined => new Chess(build(turn)).findPiece({ type: 'k', color: side })[0]
+  const attacked = (side: Side): boolean => {
+    const king = kingOf(side)
+    return !!king && new Chess(build(turn)).isAttacked(king as Parameters<Chess['isAttacked']>[0], other(side))
+  }
+  // A king in check whose side is not to move cannot happen – then it is the other side's turn
+  if (attacked(other(turn))) return attacked(turn) ? undefined : build(other(turn))
+  return build(turn)
+}
+
+// ── A move in Spanish words ──────────────────────────────────────────────────
+
+const PIECES: Readonly<Record<string, string>> = { p: 'Peón', n: 'Caballo', b: 'Alfil', r: 'Torre', q: 'Dama', k: 'Rey' }
+const FILE_WORDS: Readonly<Record<string, string>> = { a: 'a', b: 'be', c: 'ce', d: 'de', e: 'e', f: 'efe', g: 'ge', h: 'hache' }
+const RANK_WORDS: Readonly<Record<string, string>> = { 1: 'uno', 2: 'dos', 3: 'tres', 4: 'cuatro', 5: 'cinco', 6: 'seis', 7: 'siete', 8: 'ocho' }
+
+function spokenSquare(square: string): string {
+  return `${FILE_WORDS[square[0] ?? '']} ${RANK_WORDS[square[1] ?? '']}`
+}
+
+/** "Caballo de ge uno a efe tres". Files a and d get another preposition, "a a cuatro" cannot be understood. */
+export function spokenMove(move: Move): string {
+  if (move.isKingsideCastle()) return 'Enroque corto'
+  if (move.isQueensideCastle()) return 'Enroque largo'
+  const from = move.from.startsWith('d') ? 'desde' : 'de'
+  const to = move.to.startsWith('a') ? 'hasta' : 'a'
+  const crowned = move.promotion ? `, y pedís ${PIECES[move.promotion]?.toLowerCase()}` : ''
+  return `${PIECES[move.piece]} ${from} ${spokenSquare(move.from)} ${to} ${spokenSquare(move.to)}${crowned}`
+}
+
+/** "Caballo g1 → f3" for the screen */
+export function writtenMove(move: Move): string {
+  if (move.isKingsideCastle()) return 'Enroque corto'
+  if (move.isQueensideCastle()) return 'Enroque largo'
+  return `${PIECES[move.piece]} ${move.from} → ${move.to}${move.promotion ? ` (${PIECES[move.promotion]?.toLowerCase()})` : ''}`
+}
+
+export function moveFromUci(fen: string, uci: string): Move | undefined {
+  return new Chess(fen).moves({ verbose: true }).find(move => move.lan === uci)
+}
+
+/** How the game ended, from the user's point of view – empty while it goes on */
+export function gameOverText(fen: string, user: Side): string {
+  const game = new Chess(fen)
+  if (game.isCheckmate()) return game.turn() === user ? 'Jaque mate. Perdiste.' : 'Jaque mate. Ganaste.'
+  return game.isStalemate() || game.isInsufficientMaterial() ? 'Tablas.' : ''
+}
+
+// ── The game ─────────────────────────────────────────────────────────────────
+
+export type Step =
+  /** Nothing new on the board */
+  | { readonly kind: 'same' }
+  /** The board is there, but fits nothing yet – look again */
+  | { readonly kind: 'unsure' }
+  /** One or two moves were played, or a new position was taken over */
+  | { readonly kind: 'moved' }
+
+export class Game {
+  fen = DEFAULT_POSITION
+  /** Moves of the user and the opponent, in order. After a lost thread the list simply goes on. */
+  readonly played: Move[] = []
+  /** Move suggested for the current position (UCI) */
+  suggested = ''
+  private confirmed = false
+  /** What the last picture seemed to show when it did not fit exactly – it counts when the next one says the same */
+  private pending: Placement | undefined
+
+  constructor(readonly user: Side) {}
+
+  get isUsersTurn(): boolean {
+    return new Chess(this.fen).turn() === this.user
+  }
+
+  /** Takes in what Claude read from the picture. */
+  see(view: Placement): Step {
+    // The user's own side is at the bottom; the other way round counts only if it fits exactly
+    const seen = fromView(view, this.user)
+    const match = matchMoves(this.fen, seen, this.suggested)
+    if (match) return this.advance(match.moves, match.misread)
+    const longLine = matchLongLine(this.fen, seen)
+    if (longLine) return this.advance(longLine, 0)
+    const turned = matchMoves(this.fen, fromView(view, other(this.user)), this.suggested)
+    if (turned?.misread === 0) return this.advance(turned.moves, 0)
+    return this.adopt(seen)
+  }
+
+  private isRepeated(placement: Placement): boolean {
+    const repeated = !!this.pending && colourDiff(placement, this.pending) === 0
+    this.pending = repeated ? undefined : placement
+    return repeated
+  }
+
+  private advance(moves: readonly Move[], misread: number): Step {
+    if (!moves.length) {
+      this.pending = undefined
+      const isFirstLook = !this.confirmed
+      this.confirmed = true
+      return isFirstLook ? { kind: 'moved' } : { kind: 'same' }
+    }
+    // Two pictures with different misread squares but the same move behind them: that is the move
+    if (misread > 0 && !this.isRepeated(placementOf(moves.at(-1)?.after ?? this.fen))) return { kind: 'unsure' }
+    this.pending = undefined
+    this.confirmed = true
+    this.played.push(...moves)
+    this.fen = moves.at(-1)?.after ?? this.fen
+    this.suggested = ''
+    return { kind: 'moved' }
+  }
+
+  /** No legal line leads here: take the position as it is – at once at the start (a puzzle), later after a second look. */
+  private adopt(placement: Placement): Step {
+    const fen = fenFromPlacement(placement, this.user)
+    if (!fen) return { kind: 'unsure' }
+    if (this.confirmed && !this.isRepeated(placement)) return { kind: 'unsure' }
+    this.pending = undefined
+    this.confirmed = true
+    this.fen = fen
+    this.suggested = ''
+    return { kind: 'moved' }
+  }
+}
+
+// ── After the game ───────────────────────────────────────────────────────────
+
+export interface Mistake { readonly number: number; readonly played: Move; readonly better: Move; readonly loss: number }
+
+/** Won is won: beyond this a few points more or less say nothing about a mistake */
+function capped(score: number): number {
+  return Math.max(-CHESS_SCORE_CAP, Math.min(CHESS_SCORE_CAP, score))
+}
+
+/** The user's most expensive moves, worst first. `score` rates a position for the side to move. */
+export async function worstMoves(
+  played: readonly Move[],
+  user: Side,
+  evaluatePosition: (fen: string) => Promise<{ readonly best: string; readonly score: number }>,
+): Promise<Mistake[]> {
+  const own = played.filter(move => move.color === user)
+  const rated = await Promise.all(own.map(async (move, index) => {
+    const before = await evaluatePosition(move.before)
+    const better = moveFromUci(move.before, before.best)
+    if (!better || better.lan === move.lan) return undefined
+    const after = new Chess(move.after)
+    // After the user's move it is the opponent's turn, so a good score there is bad for the user
+    const reached = after.isCheckmate() ? before.score : after.isGameOver() ? 0 : -(await evaluatePosition(move.after)).score
+    return { number: index + 1, played: move, better, loss: capped(before.score) - capped(reached) }
+  }))
+  return rated
+    .filter((entry): entry is Mistake => !!entry && entry.loss >= CHESS_MIN_LOSS)
+    .sort((a, b) => b.loss - a.loss)
+    .slice(0, CHESS_WORST_MOVES)
+}
+
+export function reviewText(mistakes: readonly Mistake[], ownMoves: number): string {
+  if (!ownMoves) return 'No llegué a ver jugadas tuyas, así que no hay nada para repasar.'
+  if (!mistakes.length) return `Repasé tus ${ownMoves} jugadas y no encontré errores importantes.`
+  const lines = [...mistakes]
+    .sort((a, b) => a.number - b.number)
+    .map(m => `En tu jugada ${m.number} moviste ${spokenMove(m.played).toLowerCase()}. Convenía ${spokenMove(m.better).toLowerCase()}.`)
+  return `${mistakes.length === 1 ? 'Tu peor error' : `Tus ${mistakes.length} peores errores`}. ${lines.join(' ')}`
+}

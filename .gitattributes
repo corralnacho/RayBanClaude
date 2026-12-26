@@ -6,3 +6,6 @@
 *.iss text eol=crlf
 *.ico binary
 *.cmd text eol=crlf
+
+channel/engine/*.js -text
+*.wasm binary

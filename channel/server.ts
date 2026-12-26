@@ -39,6 +39,13 @@ import { writeGrant } from './lib/grants.ts'
 import { findTailscaleBindIp, findTailscaleName, isLocalRequest, phoneWarning } from './lib/network.ts'
 import { addFact, cleanMemoryItems, forgetFact, MEMORY_TOOLS, memoryBlock, memoryKey } from './lib/memory.ts'
 import { localTime, weatherReport } from './lib/weather.ts'
+import {
+  fenFromPlacement, fromView, Game, gameOverText, isReadable, isSide, moveFromUci, parseRows, reviewText, spokenMove, viewRows, worstMoves,
+  writtenMove,
+} from './lib/chess.ts'
+import type { Side } from './lib/chess.ts'
+import { evaluate, stopEngine } from './lib/engine.ts'
+import { saveNote } from './lib/notes.ts'
 import { INBOX_DIR, OUTBOX_DIR, STATE_DIR, TOKEN_FILE } from './lib/paths.ts'
 import { configuredPort, PORT_KEY } from './lib/port.ts'
 import { runSelfCheck } from './lib/selfcheck.ts'
@@ -224,6 +231,18 @@ interface WatchWire {
   readonly min_change_percent: number
 }
 
+/** What happened in the chess game: `say` is read aloud, everything else is for the screen. */
+interface ChessWire {
+  readonly event: 'started' | 'look' | 'move' | 'over' | 'stopped' | 'review'
+  /** Picture this answers – the app may take the next one */
+  readonly frame?: string
+  readonly say?: string
+  readonly text?: string
+  /** Board as followed here, seen from the user's side */
+  readonly rows?: readonly string[]
+  readonly your_turn?: boolean
+}
+
 type WireOut =
   | { readonly type: 'status'; readonly status: 'connected'; readonly version: string; readonly confirm_word: string; readonly watch: WatchWire; readonly phone_actions: readonly PhoneActionName[] }
   | { readonly type: 'ack'; readonly id: string }
@@ -235,6 +254,7 @@ type WireOut =
   | ({ readonly type: 'phone_action'; readonly id: string } & PhoneActionPayload)
   | { readonly type: 'memory'; readonly op: 'add' | 'remove'; readonly items: readonly string[] }
   | ({ readonly type: 'watch' } & WatchWire)
+  | ({ readonly type: 'chess' } & ChessWire)
   | { readonly type: 'error'; readonly message: string }
 
 interface WsData { readonly ip: string }
@@ -258,6 +278,8 @@ interface Inbound {
   readonly image?: { readonly path: string; readonly bytes: number }
   /** Frame sampled by live watching (not something the user said) */
   readonly watch?: boolean
+  /** Picture for the chess game the app is following (nothing the user said) */
+  readonly chess?: boolean
 }
 
 type Timer = ReturnType<typeof setTimeout>
@@ -450,6 +472,82 @@ function watchPrompt(): string {
     + 'Otherwise call watch_pass and say nothing.]'
 }
 
+// ── Chess: following a game ───────────────────────────────────────────────────
+const chess = { game: undefined as Game | undefined, frameId: '', blind: 0 }
+
+function chessEvent(wire: ChessWire): void {
+  const message = { type: 'chess', ...wire } as const
+  if (!broadcast(message) && wire.say) holdReply(message)
+  if (wire.say) logActivity({ direction: 'out', source: 'chess', text: `♟ ${wire.text ?? wire.say}` })
+}
+
+function chessBoard(game: Game): Pick<ChessWire, 'rows' | 'your_turn'> {
+  return { rows: viewRows(game.fen, game.user), your_turn: game.isUsersTurn }
+}
+
+function clearChessFrame(): string | undefined {
+  const id = chess.frameId || undefined
+  if (id) discardFrame(id)
+  chess.frameId = ''
+  return id
+}
+
+function startChess(rawSide: unknown): void {
+  const user: Side = isSide(rawSide) ? rawSide : 'w'
+  clearChessFrame()
+  const game = new Game(user)
+  chess.game = game
+  chess.blind = 0
+  chessEvent({ event: 'started', ...chessBoard(game) })
+  log(`♟ Chess started, the user plays ${user === 'w' ? 'white' : 'black'}`)
+}
+
+function stopChess(wantsReview: boolean): void {
+  const { game } = chess
+  chess.game = undefined
+  clearChessFrame()
+  chessEvent({ event: 'stopped' })
+  log('♟ Chess stopped')
+  if (game && wantsReview) void reviewChess(game)
+  else stopEngine()
+}
+
+async function reviewChess(game: Game): Promise<void> {
+  try {
+    const mistakes = await worstMoves(game.played, game.user, fen => evaluate(fen, C.CHESS_REVIEW_TIME_MS))
+    chessEvent({ event: 'review', say: reviewText(mistakes, game.played.filter(move => move.color === game.user).length) })
+  } catch (e) {
+    log(`Chess review failed: ${errorText(e)}`)
+    chessEvent({ event: 'review', say: 'No pude repasar la partida.' })
+  }
+}
+
+function chessPrompt(game: Game): string {
+  return '[Chess picture. Your only task: Read the image and call chess_board once with what stands on the board. Do not call reply, write no text. '
+    + 'The last known position in the same orientation is below; one or two moves may have been played since. Report what you see, not what you expect.\n'
+    + `${viewRows(game.fen, game.user).join('\n')}]`
+}
+
+/** The board could not be read or fits nothing: look again, and say so only when it keeps happening. */
+function chessBlind(game: Game, frame: string | undefined): void {
+  chess.blind++
+  const speaks = chess.blind % C.CHESS_BLIND_LIMIT === 0
+  chessEvent({ event: 'look', frame, text: 'No veo bien el tablero', say: speaks ? 'No veo el tablero.' : undefined, ...chessBoard(game) })
+}
+
+/** Something changed on the board: the end of the game, the user's next move, or simply the opponent's turn. */
+async function chessMoved(game: Game, frame: string | undefined): Promise<void> {
+  const end = gameOverText(game.fen, game.user)
+  if (end) return chessEvent({ event: 'over', frame, say: end, ...chessBoard(game) })
+  if (!game.isUsersTurn) return chessEvent({ event: 'look', frame, ...chessBoard(game) })
+  const { fen } = game
+  const move = moveFromUci(fen, (await evaluate(fen, C.CHESS_MOVE_TIME_MS)).best)
+  // Stopped or restarted while the engine was thinking: a late move would only confuse
+  if (!move || chess.game !== game || game.fen !== fen) return
+  game.suggested = move.lan
+  chessEvent({ event: 'move', frame, say: spokenMove(move), text: writtenMove(move), ...chessBoard(game) })
+}
+
 // ── Spoken confirmation ──────────────────────────────────────────────────────
 /** Letters Claude Code uses for permission IDs (a–z without l) – read-backs use the same form. */
 const CONFIRM_ID_ALPHABET = 'abcdefghijkmnopqrstuvwxyz'
@@ -503,7 +601,7 @@ const INSTRUCTIONS = [
   '- No real-money actions by voice at all, ever: no trades, purchases or transfers – also not in the user\'s trading bot projects and',
   '  not even if asked or confirmed. Paper trading and code edits are fine. Say that this has to be done by hand at the PC.',
   '- Frames and audio are processed and discarded. Never copy, move or write a camera image anywhere and never write what you saw or',
-  '  heard to a file, unless the user says "save that" – then call save_that. Never upload anything to a cloud or web service.',
+  '  heard to a file, unless the user says "save that" ("guardá esto") – then call save_that or save_notes. Never upload anything to a cloud or web service.',
   `- Voice-driven work stays inside the allowed project folders: ${START_CONFIG.allowedFolders.join(' ; ')}.`,
   '  Edits and commands elsewhere are blocked; tell the user instead of looking for a way around it.',
   '',
@@ -518,6 +616,17 @@ const INSTRUCTIONS = [
   '  If the user asks you to keep an eye on something and it is not on yet, call set_watching {active:true, goal}.',
   '- While it is on you get frames marked watch="1". Speak only when something worth saying about the goal has appeared or changed –',
   '  one short sentence via reply. Otherwise call watch_pass. Never comment on every frame.',
+  '',
+  'CHESS:',
+  '- "[Chess picture …]" is not a question: the app follows a game by itself. Read the image, call chess_board once and write nothing else.',
+  '- When the user asks for a chess move themselves, never work it out in your head: read the board, call chess_best_move and reply with exactly',
+  '  the sentence it returns – no explanation, no question. Explain or give hints only if they ask for that. The side at the bottom is theirs and it is their turn,',
+  '  unless they or the picture say otherwise. Do not help in tournaments or rated games against other people.',
+  '',
+  'SCHOOL NOTES:',
+  '- "Guardá esto", "guardá el pizarrón" or similar with text in view: read all of it and call save_notes with the subject, a short title and the',
+  '  complete text, cleanly structured. Take the subject from the user\'s words, otherwise from the content. Mark what you cannot read with [?].',
+  '  Then reply in one short sentence, e.g. "Guardado en Historia." If they want the picture itself, use save_that.',
   '',
   'ANSWERS:',
   '- Reply ONLY via the reply tool and pass the message_id as reply_to – your normal transcript output never reaches the glasses.',
@@ -562,6 +671,12 @@ const mcp = new Server(
 )
 
 const NO_ARGS_SCHEMA = { type: 'object', properties: {} } as const
+
+const CHESS_ROWS_SCHEMA = {
+  type: 'array', items: { type: 'string' }, minItems: C.BOARD_SIDE, maxItems: C.BOARD_SIDE,
+  description: 'The 8 rows exactly as in the picture: top row first, each from left to right, 8 characters per row. Upper case KQRBNP = white pieces, '
+    + 'lower case kqrbnp = black pieces, "." = empty square, "?" = covered or unclear. Example: ["rnbqkbnr","pppppppp","........","........","....P...","........","PPPP.PPP","RNBQKBNR"]',
+} as const
 
 const TOOLS = [
   {
@@ -654,6 +769,44 @@ const TOOLS = [
       required: ['place'],
     },
   },
+  {
+    name: 'chess_board',
+    description: 'Answer to a "[Chess picture …]" message: what stands on the board. The server works out the moves and speaks the next one itself.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        visible: { type: 'boolean', description: 'false if no chessboard is in view or most of it is cut off, covered or blurred' },
+        rows: CHESS_ROWS_SCHEMA,
+      },
+      required: ['visible'],
+    },
+  },
+  {
+    name: 'chess_best_move',
+    description: 'Best move from Stockfish for the board in the picture, as a sentence to read aloud. Use it whenever the user asks what to play.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rows: CHESS_ROWS_SCHEMA,
+        bottom: { type: 'string', enum: ['white', 'black'], description: 'Colour whose side of the board is at the bottom of the picture (its king starts there)' },
+        turn: { type: 'string', enum: ['white', 'black'], description: 'Who moves. Leave out for the side at the bottom.' },
+      },
+      required: ['rows', 'bottom'],
+    },
+  },
+  {
+    name: 'save_notes',
+    description: 'Save what is written on a board, sheet or screen as a text file on this PC, sorted by school subject. ONLY when the user asks to save or note it down.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        subject: { type: 'string', description: 'School subject, e.g. "Historia"' },
+        title: { type: 'string', description: 'Short title, e.g. "Revolución de Mayo"' },
+        text: { type: 'string', description: 'The complete text as Markdown' },
+      },
+      required: ['subject', 'title', 'text'],
+    },
+  },
   PHONE_ACTION_TOOL,
   ...MEMORY_TOOLS,
 ] as const
@@ -722,6 +875,14 @@ function saveFrameAndNote(note: string): string[] {
   ].filter(file => file !== undefined)
   written.forEach(file => writeFileSync(file.path, file.data))
   return written.map(file => file.path)
+}
+
+const ROWS_ERROR = 'rows must be 8 strings of exactly 8 characters each, using only KQRBNP, kqrbnp, "." and "?". Correct them and call the tool again.'
+const DONE_SILENTLY = 'ok – say and write nothing'
+const SIDE_WORDS: Readonly<Record<string, Side>> = { white: 'w', black: 'b' }
+
+function sideFromWord(raw: unknown): Side | undefined {
+  return typeof raw === 'string' ? SIDE_WORDS[raw] : undefined
 }
 
 const TOOL_HANDLERS: Readonly<Record<string, (args: ToolArgs) => Promise<ToolResult>>> = {
@@ -793,6 +954,42 @@ const TOOL_HANDLERS: Readonly<Record<string, (args: ToolArgs) => Promise<ToolRes
 
   async weather(args) {
     return textResult(await weatherReport(cleanText(args.place, C.MAX_PLACE_CHARS)))
+  },
+
+  async chess_board(args) {
+    const { game } = chess
+    if (!game) return textResult('No chess game is running. Do nothing.')
+    const view = args.visible === true ? parseRows(args.rows) : undefined
+    if (args.visible === true && !view) throw new Error(ROWS_ERROR)
+    const frame = clearChessFrame()
+    const step = view && isReadable(view) ? game.see(view) : undefined
+    if (!step || step.kind === 'unsure') {
+      chessBlind(game, frame)
+      return textResult(DONE_SILENTLY)
+    }
+    chess.blind = 0
+    if (step.kind === 'same') chessEvent({ event: 'look', frame, ...chessBoard(game) })
+    else await chessMoved(game, frame)
+    return textResult(DONE_SILENTLY)
+  },
+
+  async chess_best_move(args) {
+    const view = parseRows(args.rows)
+    if (!view) throw new Error(ROWS_ERROR)
+    const bottom = sideFromWord(args.bottom) ?? 'w'
+    const fen = fenFromPlacement(fromView(view, bottom), sideFromWord(args.turn) ?? bottom)
+    if (!fen) throw new Error('That is not a possible position (one king each, no pawns on the outer rows). Look again and correct the rows once; if it still fails, reply only "No veo bien el tablero."')
+    const move = moveFromUci(fen, (await evaluate(fen, C.CHESS_MOVE_TIME_MS)).best)
+    return textResult(move ? `Reply with exactly this and nothing else: ${spokenMove(move)}.` : 'The game is over: there is no legal move.')
+  },
+
+  async save_notes(args) {
+    const text = cleanText(args.text, C.MAX_NOTE_PAGE_CHARS)
+    if (!text) throw new Error('text must not be empty')
+    const note = { subject: cleanText(args.subject, C.MAX_NOTE_NAME_CHARS), title: cleanText(args.title, C.MAX_NOTE_NAME_CHARS), text }
+    const path = saveNote(loadConfig().saveFolder, note)
+    logActivity({ direction: 'out', source: 'claude', text: `📝 Notes saved: ${basename(path)}` })
+    return textResult(`Saved: ${path}`)
   },
 
   async phone_action(args) {
@@ -938,13 +1135,25 @@ function userContent(msg: Inbound): string {
   return `${pendingMemoryBlock()}${modeBlock}${msg.text || fallbackContent(msg)}`
 }
 
+function messageContent(msg: Inbound): string {
+  if (msg.watch) return watchPrompt()
+  return msg.chess && chess.game ? chessPrompt(chess.game) : userContent(msg)
+}
+
 function deliver(msg: Inbound): void {
   // Sent again after a connection drop: confirm it, but do not ask Claude twice
   if (!rememberId(msg.id)) {
     broadcast({ type: 'ack', id: msg.id })
     return
   }
-  const content = msg.watch ? watchPrompt() : userContent(msg)
+  if (msg.chess && !chess.game) {
+    // The server was restarted meanwhile: tell the app instead of leaving it waiting
+    broadcast({ type: 'ack', id: msg.id })
+    chessEvent({ event: 'stopped', frame: msg.id })
+    return
+  }
+  const isSampled = !!msg.watch || !!msg.chess
+  const content = messageContent(msg)
 
   // meta keys only from letters/digits/_ – Claude Code silently drops others
   const meta: Record<string, string> = {
@@ -953,18 +1162,24 @@ function deliver(msg: Inbound): void {
     user: 'phone',
     ts: new Date().toISOString(),
     local_time: localTime(),
-    ...(msg.mode && !msg.watch ? { mode: msg.mode } : {}),
+    ...(msg.mode && !isSampled ? { mode: msg.mode } : {}),
     ...(msg.image ? { file_path: msg.image.path } : {}),
     ...(msg.inReplyTo ? { request_id: msg.inReplyTo } : {}),
     ...(msg.watch ? { watch: ENABLED } : {}),
+    ...(msg.chess ? { chess: ENABLED } : {}),
   }
 
   if (msg.image) frames.set(msg.id, msg.image.path)
+  if (msg.chess) {
+    clearChessFrame()
+    chess.frameId = msg.id
+  }
   void mcp.notification({ method: 'notifications/claude/channel', params: { content, meta } })
   broadcast({ type: 'ack', id: msg.id })
-  logActivity({ direction: 'in', source: msg.watch ? 'watch' : msg.source, text: msg.watch ? '👁 watch frame' : msg.text || content, hasImage: !!msg.image })
+  const sampled = msg.chess ? '♟ chess picture' : '👁 watch frame'
+  logActivity({ direction: 'in', source: msg.watch ? 'watch' : msg.source, text: isSampled ? sampled : msg.text || content, hasImage: !!msg.image })
   const imageInfo = msg.image ? ` [+image ${(msg.image.bytes / C.BYTES_PER_KB).toFixed(0)} KB]` : ''
-  log(`← ${msg.source}: ${msg.watch ? '(watch frame)' : preview(msg.text)}${imageInfo}`)
+  log(`← ${msg.source}: ${isSampled ? `(${sampled})` : preview(msg.text)}${imageInfo}`)
 }
 
 function saveImage(buf: Uint8Array, source: Source): NonNullable<Inbound['image']> {
@@ -984,15 +1199,18 @@ function resolveCapture(raw: unknown): string | undefined {
 
 /** Builds an inbound message from form or JSON fields. */
 function buildInbound(get: (key: string) => unknown, image: Inbound['image'], isWatch = false): Inbound {
+  // "1" from the upload form, true from the WebSocket – a chess picture without a picture is nothing
+  const isChess = !!image && !isWatch && (get('chess') === ENABLED || get('chess') === true)
   return {
     id: cleanId(get('id'), nextId),
-    text: isWatch ? '' : cleanText(get('text')),
+    text: isWatch || isChess ? '' : cleanText(get('text')),
     source: cleanSource(get('source')),
     mode: cleanModeName(get('mode')) || undefined,
     modePrompt: cleanText(get('mode_prompt'), C.MAX_MODE_PROMPT_CHARS) || undefined,
     inReplyTo: resolveCapture(get('in_reply_to')),
     image,
     watch: isWatch || undefined,
+    chess: isChess || undefined,
   }
 }
 
@@ -1222,6 +1440,8 @@ const WS_HANDLERS: Readonly<Record<string, WsHandler>> = {
   },
   watch_start: (_ws, m) => void startWatching(m.goal),
   watch_stop: () => stopWatching('user'),
+  chess_start: (_ws, m) => startChess(m.color),
+  chess_stop: (_ws, m) => stopChess(m.review === true),
   ping: () => undefined,
 }
 const DEFAULT_WS_TYPE = 'message'
@@ -1388,6 +1608,7 @@ function shutdown(reason: string): void {
   log(`Shutting down (${reason})`)
   listeners.forEach(server => void server.stop(true))
   sweepFrames(0)
+  stopEngine()
   process.exit(0)
 }
 

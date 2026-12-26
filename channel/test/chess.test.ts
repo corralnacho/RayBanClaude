@@ -1,0 +1,169 @@
+/** Chess: reading the board, following the game, words, engine and review. */
+
+import { afterAll, describe, expect, test } from 'bun:test'
+import { Chess, DEFAULT_POSITION } from 'chess.js'
+import { CHESS_MOVE_TIME_MS } from '../lib/constants.ts'
+import {
+  fenFromPlacement, Game, gameOverText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
+} from '../lib/chess.ts'
+import type { Side } from '../lib/chess.ts'
+import { evaluate, stopEngine } from '../lib/engine.ts'
+
+afterAll(stopEngine)
+
+const ENGINE_TEST_TIMEOUT_MS = 60_000
+
+function after(...moves: string[]): string {
+  const game = new Chess()
+  moves.forEach(move => game.move(move))
+  return game.fen()
+}
+
+/** What Claude would report for a position, seen from the user's side */
+function view(fen: string, bottom: Side): string {
+  return viewRows(fen, bottom).join('')
+}
+
+function smudge(placement: string, index: number, piece: string): string {
+  return placement.slice(0, index) + piece + placement.slice(index + 1)
+}
+
+describe('reading the board', () => {
+  test('accepts eight rows of eight squares and nothing else', () => {
+    expect(parseRows(viewRows(DEFAULT_POSITION, 'w'))).toBe(placementOf(DEFAULT_POSITION))
+    expect(parseRows(['rnbqkbnr'])).toBeUndefined()
+    expect(parseRows(Array(8).fill('8'))).toBeUndefined()
+    expect(parseRows('rnbqkbnr')).toBeUndefined()
+  })
+
+  test('black at the bottom sees the board turned', () => {
+    expect(viewRows(DEFAULT_POSITION, 'b')[0]).toBe('RNBKQBNR')
+    expect(viewRows(DEFAULT_POSITION, 'b')[7]).toBe('rnbkqbnr')
+  })
+})
+
+describe('which moves were played', () => {
+  test('none, one and two moves', () => {
+    expect(matchMoves(DEFAULT_POSITION, placementOf(DEFAULT_POSITION))?.moves).toHaveLength(0)
+    expect(matchMoves(DEFAULT_POSITION, placementOf(after('e4')))?.moves.map(m => m.san)).toEqual(['e4'])
+    expect(matchMoves(DEFAULT_POSITION, placementOf(after('e4', 'c5')))?.moves.map(m => m.san)).toEqual(['e4', 'c5'])
+  })
+
+  test('capture and recapture, castling and promotion', () => {
+    const before = after('e4', 'd5', 'exd5')
+    expect(matchMoves(before, placementOf(after('e4', 'd5', 'exd5', 'Qxd5', 'Nc3')))?.moves.map(m => m.san)).toEqual(['Qxd5', 'Nc3'])
+    const castle = after('e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5')
+    expect(matchMoves(castle, placementOf(after('e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O')))?.moves.map(m => m.san)).toEqual(['O-O'])
+    const pawn = '8/P6k/8/8/8/8/8/K7 w - - 0 1'
+    expect(matchMoves(pawn, placementOf('Q7/7k/8/8/8/8/8/K7 b - - 0 1'))?.moves[0]?.lan).toBe('a7a8q')
+    expect(matchMoves(pawn, placementOf('N7/7k/8/8/8/8/8/K7 b - - 0 1'))?.moves[0]?.lan).toBe('a7a8n')
+  })
+
+  test('pieces taken for another type do not matter, only their colour', () => {
+    const seen = placementOf(after('Nf3')).replace('q', 'k').replace('B', 'P')
+    expect(matchMoves(DEFAULT_POSITION, seen)?.moves.map(m => m.san)).toEqual(['Nf3'])
+  })
+
+  test('more than two moves need a line that fits every square', () => {
+    const seen = placementOf(after('e4', 'e5', 'Nf3', 'Nc6'))
+    expect(matchMoves(DEFAULT_POSITION, seen)).toBeUndefined()
+    expect(matchLongLine(DEFAULT_POSITION, seen)).toHaveLength(4)
+    expect(matchLongLine(DEFAULT_POSITION, smudge(seen, 40, 'n'))).toBeUndefined()
+  })
+})
+
+describe('following a game', () => {
+  test('a whole game with black, seen from the black side', () => {
+    const game = new Game('b')
+    const line = ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Bxc6', 'dxc6', 'O-O', 'f6', 'd4', 'exd4', 'Nxd4', 'c5']
+    expect(game.see(view(DEFAULT_POSITION, 'b')).kind).toBe('moved')
+    expect(game.isUsersTurn).toBe(false)
+    line.forEach((_, i) => {
+      expect(game.see(view(after(...line.slice(0, i + 1)), 'b')).kind).toBe('moved')
+    })
+    expect(game.fen).toBe(after(...line))
+    expect(game.played.map(m => m.san)).toEqual(line)
+    expect(game.see(view(game.fen, 'b')).kind).toBe('same')
+  })
+
+  test('a misread square needs a second look before it counts', () => {
+    const game = new Game('w')
+    game.see(view(DEFAULT_POSITION, 'w'))
+    const seen = smudge(view(after('e4', 'e5'), 'w'), 40, 'n') // a knight where nothing stands
+    expect(game.see(seen).kind).toBe('unsure')
+    expect(game.fen).toBe(DEFAULT_POSITION)
+    // The next picture has another flaw, but the same moves behind it
+    expect(game.see(smudge(view(after('e4', 'e5'), 'w'), 17, 'b')).kind).toBe('moved')
+    expect(game.fen).toBe(after('e4', 'e5'))
+  })
+
+  test('takes over a lost game after two equal looks and goes on', () => {
+    const game = new Game('w')
+    game.see(view(DEFAULT_POSITION, 'w'))
+    const later = after('e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6')
+    expect(game.see(view(later, 'w')).kind).toBe('unsure')
+    expect(game.see(view(later, 'w')).kind).toBe('moved')
+    expect(game.isUsersTurn).toBe(true)
+    expect(placementOf(game.fen)).toBe(placementOf(later))
+    expect(game.see(view(after('e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Ba4'), 'w')).kind).toBe('moved')
+  })
+
+  test('starts from a puzzle at once', () => {
+    const game = new Game('b')
+    expect(game.see(view('5r1k/6pp/8/8/8/8/6PP/5R1K b - - 0 1', 'b')).kind).toBe('moved')
+    expect(game.isUsersTurn).toBe(true)
+  })
+
+  test('refuses impossible positions', () => {
+    expect(fenFromPlacement(placementOf('8/8/8/8/8/8/8/K7 w - - 0 1'), 'w')).toBeUndefined()
+    expect(new Game('w').see('.'.repeat(64)).kind).toBe('unsure')
+  })
+
+  test('a king in check has to move, whoever was expected', () => {
+    expect(fenFromPlacement(placementOf('7k/7R/8/8/8/8/8/K7 w - - 0 1'), 'w')).toContain(' b ')
+  })
+})
+
+describe('words', () => {
+  const said = (fen: string, uci: string): string => spokenMove(moveFromUci(fen, uci)!)
+
+  test('says only what moves and where to', () => {
+    expect(said(DEFAULT_POSITION, 'g1f3')).toBe('Caballo de ge uno a efe tres')
+    expect(said(DEFAULT_POSITION, 'd2d4')).toBe('Peón desde de dos a de cuatro')
+    expect(said(DEFAULT_POSITION, 'a2a4')).toBe('Peón de a dos hasta a cuatro')
+    expect(said(after('e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'), 'e1g1')).toBe('Enroque corto')
+    expect(said('8/P6k/8/8/8/8/8/K7 w - - 0 1', 'a7a8q')).toBe('Peón de a siete hasta a ocho, y pedís dama')
+  })
+
+  test('knows how the game ended', () => {
+    const mate = after('f3', 'e5', 'g4', 'Qh4#')
+    expect(gameOverText(mate, 'b')).toBe('Jaque mate. Ganaste.')
+    expect(gameOverText(mate, 'w')).toBe('Jaque mate. Perdiste.')
+    expect(gameOverText(DEFAULT_POSITION, 'w')).toBe('')
+  })
+})
+
+describe('Stockfish', () => {
+  test('finds a mate in one', async () => {
+    const result = await evaluate('5r1k/6pp/8/8/8/8/6PP/5R1K b - - 0 1', CHESS_MOVE_TIME_MS)
+    expect(result.best).toBe('f8f1')
+    expect(result.score).toBeGreaterThan(9000)
+  }, ENGINE_TEST_TIMEOUT_MS)
+
+  test('answers several questions in order and starts again after a stop', async () => {
+    const both = await Promise.all([evaluate(DEFAULT_POSITION, 50), evaluate('7k/8/8/8/8/8/6q1/7K w - - 0 1', 50)])
+    expect(both[0].best).toHaveLength(4)
+    expect(both[1].best).toBe('h1g2')
+    stopEngine()
+    expect((await evaluate(DEFAULT_POSITION, 50)).best).toHaveLength(4)
+  }, ENGINE_TEST_TIMEOUT_MS)
+
+  test('the review names the blunder', async () => {
+    const chess = new Chess()
+    ;['e4', 'e5', 'Bc4', 'Nc6', 'Qh5', 'Nf6', 'Qxf7#'].forEach(move => chess.move(move))
+    const mistakes = await worstMoves(chess.history({ verbose: true }), 'b', fen => evaluate(fen, 100))
+    expect(mistakes[0]?.played.san).toBe('Nf6')
+    expect(reviewText(mistakes, 3)).toContain('En tu jugada 3 moviste caballo de ge ocho a efe seis. Convenía')
+    expect(reviewText([], 0)).toContain('No llegué a ver')
+  }, ENGINE_TEST_TIMEOUT_MS)
+})

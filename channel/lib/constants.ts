@@ -2,7 +2,7 @@
  * Central constants of the channel server (limits, times, HTTP status codes).
  */
 
-export const VERSION = '2.1.0'
+export const VERSION = '2.2.0'
 export const SERVER_NAME = 'raybanclaude'
 
 // ── Units ──────────────────────────────────────────────────────────────
@@ -117,6 +117,34 @@ export const WEATHER_CACHE_PLACES = 20
 export const WEATHER_FORECAST_DAYS = 4
 export const HOURS_AHEAD = 12
 export const MAX_PLACE_CHARS = 80
+
+// ── Chess ──────────────────────────────────────────────────────────────────
+export const BOARD_SIDE = 8
+export const ENGINE_START_TIMEOUT_MS = 15_000
+/** Added to the thinking time before the engine counts as stuck */
+export const ENGINE_TIMEOUT_MARGIN_MS = 5000
+export const MATE_CENTIPAWNS = 10_000
+/** Thinking time for a suggested move – on a normal PC far beyond grandmaster level already */
+export const CHESS_MOVE_TIME_MS = 700
+export const CHESS_REVIEW_TIME_MS = 150
+/** Squares Claude may misread before a picture stops counting as "this position" */
+export const CHESS_MAX_MISREAD = 2
+/** Moves looked ahead when pictures were missed */
+export const CHESS_LONG_LINE = 4
+/** Squares marked "?" before a picture counts as unreadable */
+export const CHESS_MAX_UNKNOWN = 8
+/** A move counts as a mistake from this loss on (100 = one pawn) */
+export const CHESS_MIN_LOSS = 100
+export const CHESS_SCORE_CAP = 1000
+export const CHESS_WORST_MOVES = 3
+/** Say "I can't see the board" after this many unreadable pictures in a row, then again after as many */
+export const CHESS_BLIND_LIMIT = 3
+
+// ── School notes ───────────────────────────────────────────────────────────
+export const NOTES_FOLDER = 'Apuntes'
+export const MAX_NOTE_PAGE_CHARS = 20_000
+export const MAX_NOTE_NAME_CHARS = 60
+export const ISO_DATE_CHARS = 10
 
 // ── Token ──────────────────────────────────────────────────────────────────
 export const TOKEN_BYTES = 24              // → 48 hex characters

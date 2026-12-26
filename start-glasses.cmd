@@ -46,6 +46,8 @@ rem prints SELF-CHECK PASS or SELF-CHECK FAIL (a listening socket is not proof).
 rem repeats that check while it runs and shows the result on the dashboard.
 bun channel\preflight.ts
 
+rem Camera pictures wait in the inbox folder below your user profile, outside this repository. Claude may
+rem read that one folder without asking - otherwise it would ask again for every photo.
 rem Never --dangerously-skip-permissions: anything not listed here is read back on the glasses
 rem and needs your spoken "confirm".
 claude --dangerously-load-development-channels server:raybanclaude ^
@@ -54,7 +56,9 @@ claude --dangerously-load-development-channels server:raybanclaude ^
   --allowedTools "mcp__raybanclaude__reply" "mcp__raybanclaude__edit_message" "mcp__raybanclaude__request_photo" ^
     "mcp__raybanclaude__confirm_action" "mcp__raybanclaude__save_that" "mcp__raybanclaude__set_watching" ^
     "mcp__raybanclaude__watch_pass" "mcp__raybanclaude__phone_action" "mcp__raybanclaude__remember" ^
-    "mcp__raybanclaude__forget" "mcp__raybanclaude__weather" "WebSearch" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git add:*)" ^
+    "mcp__raybanclaude__forget" "mcp__raybanclaude__weather" "mcp__raybanclaude__chess_board" ^
+    "mcp__raybanclaude__chess_best_move" "mcp__raybanclaude__save_notes" "WebSearch" ^
+    "Read(~/.claude/channels/raybanclaude/inbox/**)" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git add:*)" ^
     "Bash(git commit:*)" "Bash(ls:*)" "Bash(bun test:*)" "Bash(npm test:*)" "Bash(pytest:*)" ^
   %ADD_DIRS% %*
 endlocal

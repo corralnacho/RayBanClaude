@@ -138,3 +138,29 @@ export const SHELL_INSTALLS = /(^|[\s;&|(])((npm|pnpm|yarn|bun|bunx|npx|pip|pip3
 // Shell command that can send data or a message to another machine. Matches: "curl -X POST https://x", "Invoke-RestMethod y", "ssh host", "scp a b"; rejects: "git diff", "ls".
 // https://regex101.com/?flavor=javascript&regex=%28%5E%7C%5B%5Cs%3B%26%7C%28%5D%29%28curl%7Cwget%7Cinvoke-webrequest%7Cinvoke-restmethod%7Ciwr%7Cirm%7Cssh%7Cscp%7Csftp%7Cftp%7Crsync%7Cmail%7Csendmail%7Csend-mailmessage%7Cnc%7Cncat%7Ctelnet%29%28%5Cs%7C%24%29&flags=im&testString=curl%20-X%20POST%20https%3A%2F%2Fx%0AInvoke-RestMethod%20y%0Assh%20host%0Ascp%20a%20b%0Agit%20diff%0Als
 export const SHELL_SENDS = /(^|[\s;&|(])(curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|ssh|scp|sftp|ftp|rsync|mail|sendmail|send-mailmessage|nc|ncat|telnet)(\s|$)/i
+
+// ── Chess ──
+
+// One row of a chessboard: 8 squares, piece letters (white upper case), "." empty, "?" unreadable. Matches: "rnbqkbnr", "..P?...."; rejects: "rnbqkbn", "8".
+// https://regex101.com/?flavor=javascript&regex=%5E%5BKQRBNPkqrbnp.%3F%5D%7B8%7D%24&flags=m&testString=rnbqkbnr%0A..P%3F....%0Arnbqkbn
+export const BOARD_ROW = /^[KQRBNPkqrbnp.?]{8}$/
+
+// Number of empty squares in a FEN row (is replaced by dots). Matches: "4" in "4P3"; rejects: "pppppppp".
+// https://regex101.com/?flavor=javascript&regex=%5B1-8%5D&flags=gm&testString=4P3%0Apppppppp
+export const EMPTY_RUN = /[1-8]/g
+
+// Empty squares in a row (are replaced by their number). Matches: "...." in "....P..."; rejects: "pppppppp".
+// https://regex101.com/?flavor=javascript&regex=%5C.%2B&flags=gm&testString=....P...%0Apppppppp
+export const DOT_RUN = /\.+/g
+
+// Final answer of the chess engine. Matches: "bestmove g1f3 ponder b8c6" → g1f3, "bestmove (none)" → (none); rejects: "info depth 1".
+// https://regex101.com/?flavor=javascript&regex=%5Ebestmove%20%28%5CS%2B%29&flags=m&testString=bestmove%20g1f3%20ponder%20b8c6%0Abestmove%20%28none%29%0Ainfo%20depth%201
+export const ENGINE_BEST_MOVE = /^bestmove (\S+)/
+
+// Score in a line of the chess engine. Matches: "info depth 9 score cp -34 nodes 5" → ("cp", "-34"), "score mate 3"; rejects: "info string x".
+// https://regex101.com/?flavor=javascript&regex=%5Cbscore%20%28cp%7Cmate%29%20%28-%3F%5Cd%2B%29&flags=m&testString=info%20depth%209%20score%20cp%20-34%20nodes%205%0Ainfo%20depth%209%20score%20mate%203%0Ainfo%20string%20x
+export const ENGINE_SCORE = /\bscore (cp|mate) (-?\d+)/
+
+// Everything that does not belong in the name of a notes folder or file (is removed). Matches: "../x:y" → "xy"; rejects: "Historia 5to" (stays unchanged).
+// https://regex101.com/?flavor=javascript&regex=%5B%5E%5Cp%7BL%7D%5Cp%7BN%7D%20_-%5D&flags=gum&testString=..%2Fx%3Ay%0AHistoria%205to
+export const NOTE_NAME_DISALLOWED = /[^\p{L}\p{N} _-]/gu

@@ -1,0 +1,102 @@
+/**
+ * Stockfish as a separate process (channel/engine), spoken to over UCI. Free and local:
+ * no position ever leaves this PC. One search runs at a time, the others wait in line.
+ */
+
+import { join } from 'path'
+import type { Subprocess } from 'bun'
+import { ENGINE_START_TIMEOUT_MS, ENGINE_TIMEOUT_MARGIN_MS, MATE_CENTIPAWNS } from './constants.ts'
+import { ENGINE_BEST_MOVE, ENGINE_SCORE } from './patterns.ts'
+
+const ENGINE_FILE = join(import.meta.dir, '..', 'engine', 'stockfish-19-lite-single.js')
+
+export interface Evaluation {
+  /** Best move in UCI form ("g1f3"), empty if the game is over */
+  readonly best: string
+  /** Score in centipawns from the point of view of the side to move */
+  readonly score: number
+}
+
+interface Engine {
+  readonly proc: Subprocess<'pipe', 'pipe', 'ignore'>
+  buffer: string
+  onLine: (line: string) => void
+}
+
+const shared = { engine: undefined as Engine | undefined, queue: Promise.resolve() as Promise<unknown> }
+
+function say(engine: Engine, line: string): void {
+  engine.proc.stdin.write(`${line}\n`)
+  engine.proc.stdin.flush()
+}
+
+export function stopEngine(): void {
+  shared.engine?.proc.kill()
+  shared.engine = undefined
+}
+
+/** Resolves with the first line `pick` accepts; a silent engine is stopped, the next search starts a new one. */
+function waitForLine<TValue>(engine: Engine, timeoutMs: number, pick: (line: string) => TValue | undefined): Promise<TValue> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      stopEngine()
+      reject(new Error('The chess engine did not answer'))
+    }, timeoutMs)
+    engine.onLine = line => {
+      const value = pick(line)
+      if (value === undefined) return
+      clearTimeout(timer)
+      engine.onLine = () => undefined
+      resolve(value)
+    }
+  })
+}
+
+async function runningEngine(): Promise<Engine> {
+  if (shared.engine && shared.engine.proc.exitCode === null) return shared.engine
+  const proc = Bun.spawn([process.execPath, ENGINE_FILE], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', windowsHide: true })
+  const engine: Engine = { proc, buffer: '', onLine: () => undefined }
+  shared.engine = engine
+  const decoder = new TextDecoder()
+  void proc.stdout.pipeTo(new WritableStream({
+    write(chunk) {
+      const lines = (engine.buffer + decoder.decode(chunk, { stream: true })).split('\n')
+      engine.buffer = lines.pop() ?? ''
+      lines.forEach(line => engine.onLine(line.trim()))
+    },
+  })).catch(() => undefined)
+  const ready = waitForLine(engine, ENGINE_START_TIMEOUT_MS, line => line === 'readyok' || undefined)
+  say(engine, 'uci')
+  say(engine, 'isready')
+  await ready
+  return engine
+}
+
+function parseScore(line: string): number | undefined {
+  const [, kind, value] = ENGINE_SCORE.exec(line) ?? []
+  if (!kind || value === undefined) return undefined
+  const n = Number(value)
+  if (kind === 'cp') return n
+  // "mate 0" means the side to move is already mated
+  return n > 0 ? MATE_CENTIPAWNS - n : -MATE_CENTIPAWNS - n
+}
+
+async function search(fen: string, moveTimeMs: number): Promise<Evaluation> {
+  const engine = await runningEngine()
+  const seen = { score: 0 }
+  const done = waitForLine(engine, moveTimeMs + ENGINE_TIMEOUT_MARGIN_MS, line => {
+    seen.score = parseScore(line) ?? seen.score
+    return ENGINE_BEST_MOVE.exec(line)?.[1]
+  })
+  say(engine, `position fen ${fen}`)
+  say(engine, `go movetime ${moveTimeMs}`)
+  const best = await done
+  return { best: best === '(none)' ? '' : best, score: seen.score }
+}
+
+/** Best move and score for a position. */
+export function evaluate(fen: string, moveTimeMs: number): Promise<Evaluation> {
+  const result = shared.queue.then(() => search(fen, moveTimeMs))
+  shared.queue = result.catch(() => undefined)
+  return result
+}
