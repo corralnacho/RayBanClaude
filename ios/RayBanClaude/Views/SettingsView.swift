@@ -332,7 +332,10 @@ struct SettingsView: View {
     }
 
     private var chosenVoiceName: String {
-        AVSpeechSynthesisVoice(identifier: viewModel.config.voiceIdentifier)?.name ?? "Automática"
+        let identifier = viewModel.config.voiceIdentifier
+        // Looking up voices can take a moment – don't do it while the screen opens unless one was chosen
+        guard !identifier.isEmpty else { return "Automática" }
+        return AVSpeechSynthesisVoice(identifier: identifier)?.name ?? "Automática"
     }
 
     // MARK: - Listening

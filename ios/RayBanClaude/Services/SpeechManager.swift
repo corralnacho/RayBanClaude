@@ -432,7 +432,7 @@ final class SpeechManager: NSObject, ObservableObject {
     /// The chosen voice if it speaks the language of the text – an English answer is read by an English voice
     private func voice(for text: String) -> AVSpeechSynthesisVoice? {
         let language = Self.language(of: text) ?? String(languageCode.prefix(2))
-        if let chosen = AVSpeechSynthesisVoice(identifier: voiceIdentifier), chosen.language.hasPrefix(language) { return chosen }
+        if !voiceIdentifier.isEmpty, let chosen = AVSpeechSynthesisVoice(identifier: voiceIdentifier), chosen.language.hasPrefix(language) { return chosen }
         if languageCode.hasPrefix(language) { return Self.bestVoice(for: languageCode) }
         let fallback = ClaudeConfig.supportedLanguages.first { $0.code.hasPrefix(language) }?.code
         if let fallback, let voice = Self.bestVoice(for: fallback) { return voice }

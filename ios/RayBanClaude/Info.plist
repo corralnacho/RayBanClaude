@@ -23,11 +23,11 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>RayBan Claude needs the camera so Claude can see what you show it, and to detect QR codes.</string>
+	<string>RayBan Claude usa la cámara para que Claude vea lo que le mostrás y para leer códigos QR.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>RayBan Claude needs the microphone so you can talk to Claude by voice.</string>
+	<string>RayBan Claude usa el micrófono para que le hables a Claude.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>RayBan Claude converts your speech to text on the iPhone.</string>
+	<string>RayBan Claude convierte lo que decís en texto.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>For “Remind me tomorrow at 9 to …”, RayBan Claude creates entries in your Reminders app.</string>
 	<key>NSRemindersUsageDescription</key>
@@ -39,14 +39,14 @@
 	<key>NSContactsUsageDescription</key>
 	<string>For “Call Mom” to work, RayBan Claude looks up the name in your contacts – on the iPhone only; numbers are never sent to Claude.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>RayBan Claude connects to your PC on the local Wi-Fi and to your Ray-Ban Meta.</string>
+	<string>RayBan Claude se conecta con tu PC y con tus lentes.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_http._tcp</string>
 		<string>_bonjour._tcp</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>RayBan Claude uses Bluetooth to connect to the Ray-Ban Meta (camera, microphone, speaker).</string>
+	<string>RayBan Claude usa Bluetooth para conectarse con tus lentes.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
