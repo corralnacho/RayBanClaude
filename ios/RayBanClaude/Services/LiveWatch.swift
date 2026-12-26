@@ -5,7 +5,7 @@ import UIKit
 
 struct WatchSettings: Equatable {
     /// Sample one frame about this often
-    var intervalSeconds: TimeInterval = 5
+    var intervalSeconds: TimeInterval = 2
     /// Watching switches itself off after this time
     var timeoutMinutes: Double = 10
     /// Longest side of a frame sent to the PC, in pixels
@@ -24,7 +24,7 @@ struct WatchSettings: Equatable {
     }
 
     var summary: String {
-        "every \(Int(intervalSeconds)) s · \(Int(maxDimension)) px · off after \(Int(timeoutMinutes)) min"
+        "cada \(Int(intervalSeconds)) s · \(Int(maxDimension)) px · se apaga a los \(Int(timeoutMinutes)) min"
     }
 }
 
@@ -90,14 +90,37 @@ enum VoiceCommand: Equatable {
     case stopWatching
     /// "Stop" on its own: stop talking
     case stop
+    /// Live mode: the camera stays on and every question goes with the current image
+    case startLive
+    case stopLive
+    /// Say the last answer again
+    case repeatAnswer
+    case slower
+    case faster
 
-    private static let stopPhrases: Set<String> = [
-        "stop", "stop stop", "stop it", "stop talking", "quiet", "be quiet", "cancel", "shut up", "stopp",
+    /// Phrases without accents – `plain` removes them before comparing
+    private static let exactPhrases: [(phrases: Set<String>, command: VoiceCommand)] = [
+        (["stop", "stop stop", "stop it", "stop talking", "quiet", "be quiet", "cancel", "shut up", "stopp",
+          "para", "para ya", "callate", "silencio", "basta", "cancela", "cancelar", "frena"], .stop),
+        (["repeti", "repite", "repetilo", "repetime", "repetimelo", "repetir", "otra vez", "de nuevo", "que dijiste",
+          "que", "como", "no te escuche", "repeat", "repeat that", "say that again"], .repeatAnswer),
+        (["mas despacio", "mas lento", "habla mas despacio", "habla mas lento", "slower"], .slower),
+        (["mas rapido", "habla mas rapido", "faster"], .faster),
+        (["modo en vivo", "en vivo", "activa el modo en vivo", "activa en vivo", "empeza en vivo", "prende el modo en vivo",
+          "pone el modo en vivo", "live mode"], .startLive),
+        (["sali del modo en vivo", "sali de en vivo", "apaga el modo en vivo", "apaga en vivo", "termina el modo en vivo",
+          "desactiva el modo en vivo", "corta el modo en vivo", "stop live mode"], .stopLive),
     ]
-    private static let startPrefixes = [["start", "watching"], ["begin", "watching"], ["start", "to", "watch"]]
-    private static let stopPrefixes = [["stop", "watching"], ["end", "watching"], ["quit", "watching"]]
+    private static let startPrefixes = [
+        ["start", "watching"], ["begin", "watching"], ["start", "to", "watch"],
+        ["vigila"], ["empeza", "a", "vigilar"], ["avisame", "cuando"], ["avisame", "si"],
+    ]
+    private static let stopPrefixes = [
+        ["stop", "watching"], ["end", "watching"], ["quit", "watching"],
+        ["deja", "de", "vigilar"], ["para", "de", "vigilar"], ["no", "vigiles"],
+    ]
     /// Filler directly after "start watching" that is not part of what to watch for
-    private static let goalFiller: Set<String> = ["for", "out", "and", "please"]
+    private static let goalFiller: Set<String> = ["for", "out", "and", "please", "y", "avisame", "por", "favor"]
     /// "stop watching" may be followed by this many more words ("now", "please")
     private static let stopTrailingWords = 2
 
@@ -105,16 +128,23 @@ enum VoiceCommand: Equatable {
         text.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
     }
 
+    /// "repetí" and "repeti", "más" and "mas" count as the same word
+    private static func plain(_ word: String) -> String {
+        word.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US"))
+    }
+
     static func parse(_ text: String) -> VoiceCommand? {
-        let said = Self.words(in: text)
-        if stopPhrases.contains(said.joined(separator: " ")) { return .stop }
+        let original = Self.words(in: text)
+        let said = original.map(plain)
+        let sentence = said.joined(separator: " ")
+        if let match = exactPhrases.first(where: { $0.phrases.contains(sentence) }) { return match.command }
         if let prefix = stopPrefixes.first(where: { said.starts(with: $0) }),
            said.count <= prefix.count + stopTrailingWords {
             return .stopWatching
         }
         if let prefix = startPrefixes.first(where: { said.starts(with: $0) }) {
-            let rest = Array(said.dropFirst(prefix.count))
-            let goal = rest.drop(while: { goalFiller.contains($0) }).joined(separator: " ")
+            let rest = Array(original.dropFirst(prefix.count))
+            let goal = rest.drop(while: { goalFiller.contains(plain($0)) }).joined(separator: " ")
             return .startWatching(goal: goal.isEmpty ? nil : goal)
         }
         return nil
@@ -127,17 +157,20 @@ enum VoiceCommand: Equatable {
         return bargeInWords.contains(last) && !spoken.contains(last)
     }
 
-    private static let bargeInWords: Set<String> = ["stop", "stopp", "cancel", "quiet"]
+    /// "pará" only with its accent – "para" is far too common in a Spanish sentence
+    private static let bargeInWords: Set<String> = ["stop", "stopp", "cancel", "quiet", "pará", "callate", "cállate", "basta", "silencio"]
 }
 
 // MARK: - The spoken confirmation word
 
-/// Speech recognition mishears – so only the word "confirm" on its own lets a risky action through.
-/// The PC checks the phrase again; anything else is a no.
+/// Speech recognition mishears – so only the word "confirm" on its own (or its Spanish form) lets a risky
+/// action through. The PC checks the phrase again; anything else is a no.
 enum ConfirmWord {
     static let fallback = "confirm"
+    private static let spanishForms: Set<String> = ["confirmo", "confirmá", "confirma", "confirmar", "confirmado"]
 
     static func matches(_ text: String, word: String) -> Bool {
-        text.lowercased().filter(\.isLetter) == word
+        let said = text.lowercased().filter(\.isLetter)
+        return said == word || (word == fallback && spanishForms.contains(said))
     }
 }

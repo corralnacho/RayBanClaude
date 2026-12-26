@@ -26,8 +26,8 @@ These rules are not optional. They apply to every voice session (started with `s
 
 ## Working on this repository
 
-- Language: replies, code comments, UI texts and docs in **English**.
-- Repo: public fork, https://github.com/asphxyx/RayBanClaude. Push only there.
+- Language: UI texts and answers through the glasses in **Spanish (Argentina)**; code comments and docs in English.
+- Repo: public fork, https://github.com/corralnacho/RayBanClaude. Push only there.
 - TypeScript (`channel/`): no magic numbers, no loops/`switch`, every regex in
   `channel/lib/patterns.ts` with an example + regex101 link.
 - Tests: `cd channel && bun test && bun run typecheck` · fake phone against a running session:

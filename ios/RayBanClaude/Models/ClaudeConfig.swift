@@ -10,7 +10,7 @@ struct ClaudeConfig: Codable, Equatable {
     var gatewayPort: Int = ClaudeConfig.defaultPort
     var videoFrameInterval: TimeInterval = 1.0
     var videoJPEGQuality: Double = 0.85
-    var speechPauseThreshold: TimeInterval = 1.5
+    var speechPauseThreshold: TimeInterval = 0.8
     /// Language for speech recognition and voice, e.g. "en-US"
     var speechLanguage: String = ClaudeConfig.defaultLanguage
     /// Automatically listen again after Claude's reply (hands-free with the glasses)
@@ -26,23 +26,37 @@ struct ClaudeConfig: Codable, Equatable {
     /// Glasses gestures: double tap = listen, capture button = "What do you see?" (keeps the session open).
     /// Off by default – experimental until tested on real glasses.
     var glassesGestures: Bool = false
+    /// After an answer, wait this long for a follow-up question
+    var followUpSeconds: TimeInterval = 3
+    /// Voice chosen by the user (identifier of an installed iPhone voice), empty = best one for the language
+    var voiceIdentifier: String = ""
+    /// Speaking rate as AVSpeechUtterance expects it (0.5 = normal)
+    var voiceRate: Double = ClaudeConfig.normalVoiceRate
+    /// Keep the glasses' camera warm and use its live image for simple questions – faster, uses more battery
+    var fastCamera: Bool = true
+
+    static let normalVoiceRate = 0.5
+    static let voiceRates = 0.36...0.62
+    /// Settings saved before this version still carry the old, slower speech pause
+    private static let currentVersion = 2
+    private static let oldSpeechPause = 1.5
 
     // The token is stored in the Keychain, not in UserDefaults
     var channelToken: String = ""
 
     static let defaultPort = 18790
     static let supportedLanguages: [(code: String, name: String)] = [
-        ("en-US", "English (US)"), ("en-GB", "English (UK)"),
-        ("de-DE", "Deutsch"), ("de-AT", "Deutsch (Österreich)"), ("de-CH", "Deutsch (Schweiz)"), ("fr-FR", "French"),
-        ("es-MX", "Spanish (Mexico)"), ("es-US", "Spanish (US)"), ("es-ES", "Spanish (Spain)"), ("it-IT", "Italian"),
-        ("tr-TR", "Turkish"), ("pl-PL", "Polish"),
+        ("es-MX", "Español (México)"), ("es-US", "Español (EE. UU.)"), ("es-ES", "Español (España)"),
+        ("en-US", "Inglés (EE. UU.)"), ("en-GB", "Inglés (Reino Unido)"),
+        ("de-DE", "Alemán"), ("de-AT", "Alemán (Austria)"), ("de-CH", "Alemán (Suiza)"), ("fr-FR", "Francés"),
+        ("it-IT", "Italiano"), ("tr-TR", "Turco"), ("pl-PL", "Polaco"),
     ]
 
     static var defaultLanguage: String {
-        let preferred = Locale.preferredLanguages.first ?? "en-US"
+        let preferred = Locale.preferredLanguages.first ?? "es-MX"
         return supportedLanguages.first { preferred.hasPrefix($0.code) }?.code
             ?? supportedLanguages.first { preferred.hasPrefix(String($0.code.prefix(2))) }?.code
-            ?? "en-US"
+            ?? "es-MX"
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -50,6 +64,7 @@ struct ClaudeConfig: Codable, Equatable {
         case speechPauseThreshold, speechLanguage, autoListen, wakeWordEnabled
         case memoryEnabled, listenWhenLocked, keepScreenOn
         case glassesGestures
+        case followUpSeconds, voiceIdentifier, voiceRate, fastCamera, settingsVersion
     }
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
@@ -128,5 +143,35 @@ extension ClaudeConfig {
         listenWhenLocked = try c.decodeIfPresent(Bool.self, forKey: .listenWhenLocked) ?? defaults.listenWhenLocked
         keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? defaults.keepScreenOn
         glassesGestures = try c.decodeIfPresent(Bool.self, forKey: .glassesGestures) ?? defaults.glassesGestures
+        followUpSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .followUpSeconds) ?? defaults.followUpSeconds
+        voiceIdentifier = try c.decodeIfPresent(String.self, forKey: .voiceIdentifier) ?? defaults.voiceIdentifier
+        voiceRate = try c.decodeIfPresent(Double.self, forKey: .voiceRate) ?? defaults.voiceRate
+        fastCamera = try c.decodeIfPresent(Bool.self, forKey: .fastCamera) ?? defaults.fastCamera
+        let version = try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 1
+        if version < Self.currentVersion, speechPauseThreshold == Self.oldSpeechPause {
+            speechPauseThreshold = defaults.speechPauseThreshold
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(Self.currentVersion, forKey: .settingsVersion)
+        try c.encode(gatewayHost, forKey: .gatewayHost)
+        try c.encode(remoteHost, forKey: .remoteHost)
+        try c.encode(gatewayPort, forKey: .gatewayPort)
+        try c.encode(videoFrameInterval, forKey: .videoFrameInterval)
+        try c.encode(videoJPEGQuality, forKey: .videoJPEGQuality)
+        try c.encode(speechPauseThreshold, forKey: .speechPauseThreshold)
+        try c.encode(speechLanguage, forKey: .speechLanguage)
+        try c.encode(autoListen, forKey: .autoListen)
+        try c.encode(wakeWordEnabled, forKey: .wakeWordEnabled)
+        try c.encode(memoryEnabled, forKey: .memoryEnabled)
+        try c.encode(listenWhenLocked, forKey: .listenWhenLocked)
+        try c.encode(keepScreenOn, forKey: .keepScreenOn)
+        try c.encode(glassesGestures, forKey: .glassesGestures)
+        try c.encode(followUpSeconds, forKey: .followUpSeconds)
+        try c.encode(voiceIdentifier, forKey: .voiceIdentifier)
+        try c.encode(voiceRate, forKey: .voiceRate)
+        try c.encode(fastCamera, forKey: .fastCamera)
     }
 }

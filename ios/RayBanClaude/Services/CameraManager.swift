@@ -66,7 +66,7 @@ final class CameraManager: NSObject, ObservableObject, FrameSource {
             let running = captureSession.isRunning
             Task { @MainActor [weak self] in
                 self?.isRunning = running
-                self?.connectionStatus = running ? .connected : .error("Camera could not start")
+                self?.connectionStatus = running ? .connected : .error("No se pudo prender la cámara")
             }
         }
     }
@@ -232,7 +232,7 @@ enum CameraError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noCameraAvailable: return "No camera available"
+        case .noCameraAvailable: return "No hay cámara disponible"
         }
     }
 }

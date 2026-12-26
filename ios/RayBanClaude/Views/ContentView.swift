@@ -18,9 +18,9 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(viewModel: viewModel, rayBanManager: viewModel.rayBanManager, modeManager: viewModel.modeManager)
             }
-            .alert("Pair with PC?", isPresented: pairingBinding) {
-                Button("Pair") { viewModel.confirmPairing() }
-                Button("Cancel", role: .cancel) { viewModel.pendingPairing = nil }
+            .alert("¿Vincular con la PC?", isPresented: pairingBinding) {
+                Button("Vincular") { viewModel.confirmPairing() }
+                Button("Cancelar", role: .cancel) { viewModel.pendingPairing = nil }
             } message: {
                 Text(pairingMessage)
             }
@@ -28,10 +28,11 @@ struct ContentView: View {
             .onChange(of: viewModel.notice) { _, notice in hideNoticeLater(notice) }
             .onAppear {
                 // Default: the iPhone may lock – the app keeps listening through the glasses (pocket mode)
-                UIApplication.shared.isIdleTimerDisabled = viewModel.config.keepScreenOn
+                updateIdleTimer()
                 if DemoMode.showSettings { showSettings = true }
             }
-            .onChange(of: viewModel.config.keepScreenOn) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
+            .onChange(of: viewModel.config.keepScreenOn) { _, _ in updateIdleTimer() }
+            .onChange(of: viewModel.config.wakeWordEnabled) { _, _ in updateIdleTimer() }
             .onChange(of: scenePhase) { _, phase in viewModel.scenePhaseChanged(phase) }
             .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
             .task { await requestPermissionsAndConnect() }
@@ -74,7 +75,12 @@ struct ContentView: View {
             headerSection
             Spacer()
             cardsSection
-            textInputBar.padding(.horizontal, 16).padding(.top, 10)
+            HStack(spacing: 8) {
+                liveButton
+                textInputBar
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
             bottomControls.padding(.vertical, 8)
         }
     }
@@ -148,6 +154,11 @@ struct ContentView: View {
 
     // MARK: - Bindings and flows
 
+    /// Talking by button only works while the app is open – so the display stays on in that mode
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = viewModel.config.keepScreenOn || !viewModel.config.wakeWordEnabled
+    }
+
     private var messageDraftBinding: Binding<MessageDraft?> {
         Binding(get: { viewModel.phoneActions.messageDraft }, set: { viewModel.phoneActions.messageDraft = $0 })
     }
@@ -159,7 +170,7 @@ struct ContentView: View {
     private var pairingMessage: String {
         let host = viewModel.pendingPairing?.host ?? ""
         let port = viewModel.pendingPairing.map { String($0.port) } ?? ""
-        return "RayBan Claude will connect to \(host):\(port). Only confirm if you just scanned the QR code in your own dashboard."
+        return "RayBan Claude se va a conectar a \(host):\(port). Aceptá solo si acabás de escanear el QR de tu propia PC."
     }
 
     private func hideNoticeLater(_ notice: String?) {
@@ -173,9 +184,11 @@ struct ContentView: View {
         guard !hasRequestedPermissions, !DemoMode.isActive else { return }
         hasRequestedPermissions = true
         if await viewModel.speechManager.requestAuthorization() {
+            viewModel.showExpiryWarning()
             await viewModel.connect()
+            await AppExpiry.scheduleReminder()
         } else {
-            viewModel.errorMessage = "Microphone/speech recognition not allowed – enable it in iOS Settings"
+            viewModel.errorMessage = "Falta permitir el micrófono o el reconocimiento de voz en los Ajustes del iPhone"
         }
     }
 
@@ -241,7 +254,7 @@ struct ContentView: View {
             .shadow(color: isActive ? mode.swiftColor.opacity(0.6) : .clear, radius: 8)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Mode \(mode.name)\(isActive ? ", active" : "")")
+        .accessibilityLabel("Modo \(mode.name)\(isActive ? ", activo" : "")")
     }
 
     private var quickActionBar: some View {
@@ -334,7 +347,7 @@ struct ContentView: View {
                     .frame(width: 36, height: 36)
                     .hudPanel(border: .hudLineStrong)
             }
-            .accessibilityLabel("Settings")
+            .accessibilityLabel("Ajustes")
         }
         .foregroundStyle(Color.hudInk)
     }
@@ -346,11 +359,11 @@ struct ContentView: View {
                 .foregroundStyle(Color.hudCyan)
                 .hudGlow()
             VStack(alignment: .leading, spacing: 4) {
-                Text("Pair with your PC")
+                Text("Vinculá tu PC")
                     .font(.hudDisplay(14))
                     .textCase(.uppercase)
                     .foregroundStyle(Color.hudInk)
-                Text("Double-click start-glasses.cmd on the PC, then scan the QR code in the dashboard with the iPhone camera.")
+                Text("Abrí start-glasses.cmd en la PC y escaneá el código QR con la cámara del iPhone.")
                     .font(.caption)
                     .foregroundStyle(Color.hudMuted)
             }
@@ -396,7 +409,7 @@ struct ContentView: View {
                     .frame(width: 30, height: 30)
                     .hudPanel(border: Color.hudOK.opacity(0.5))
             }
-            .accessibilityLabel("Copy code")
+            .accessibilityLabel("Copiar código")
             Button { viewModel.sendCodeToChat(code) } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 14, weight: .bold))
@@ -405,7 +418,7 @@ struct ContentView: View {
                     .background(Color.hudOK, in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
                     .hudGlow(.hudOK)
             }
-            .accessibilityLabel("Send code to Claude")
+            .accessibilityLabel("Mandarle el código a Claude")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -435,7 +448,7 @@ struct ContentView: View {
                     .frame(width: 22, height: 22)
                     .hudPanel(border: Color.hudBad.opacity(0.6))
             }
-            .accessibilityLabel("Dismiss message")
+            .accessibilityLabel("Cerrar mensaje")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -444,6 +457,26 @@ struct ContentView: View {
 
     // MARK: - Input
 
+    /// Live mode on/off: the camera stays on and answers come without waiting for a photo
+    private var liveButton: some View {
+        let color = viewModel.isLive ? Color.hudBad : Color.hudMuted
+        return Button {
+            haptic(.medium)
+            viewModel.toggleLive()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: viewModel.isLive ? "video.fill" : "video").font(.system(size: 13, weight: .semibold))
+                Text("En vivo").font(.hudMono(10, weight: .semibold)).textCase(.uppercase).fixedSize()
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
+            .hudPanel(border: viewModel.isLive ? .hudBad : .hudLineStrong)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(viewModel.isLive ? "Apagar el modo en vivo" : "Prender el modo en vivo")
+    }
+
     private var textInputBar: some View {
         HStack(spacing: 8) {
             Text("›")
@@ -451,8 +484,8 @@ struct ContentView: View {
                 .foregroundStyle(Color.hudCyan)
                 .hudGlow(radius: 4)
                 .accessibilityHidden(true)
-            TextField("Message", text: $textInput,
-                      prompt: Text("Message …").foregroundStyle(Color.hudMuted), axis: .vertical)
+            TextField("Mensaje", text: $textInput,
+                      prompt: Text("Mensaje…").foregroundStyle(Color.hudMuted), axis: .vertical)
                 .lineLimit(1...4)
                 .textFieldStyle(.plain)
                 .foregroundStyle(Color.hudInk)
@@ -467,7 +500,7 @@ struct ContentView: View {
                         .background(Color.hudCyan, in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
                         .hudGlow()
                 }
-                .accessibilityLabel("Send")
+                .accessibilityLabel("Enviar")
             }
         }
         .padding(.horizontal, 12)
@@ -490,12 +523,12 @@ struct ContentView: View {
             } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "arrow.counterclockwise").font(.system(size: 18, weight: .medium))
-                    Text("New").font(.hudMono(10, weight: .semibold)).textCase(.uppercase).tracking(1)
+                    Text("Nuevo").font(.hudMono(10, weight: .semibold)).textCase(.uppercase).tracking(1)
                 }
                 .foregroundStyle(Color.hudMuted)
                 .frame(maxWidth: .infinity)
             }
-            .accessibilityLabel("Reset conversation")
+            .accessibilityLabel("Empezar de nuevo")
 
             micButton
 
@@ -516,7 +549,7 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .accessibilityLabel("Switch camera, currently \(viewModel.activeFrameSource.rawValue)")
+            .accessibilityLabel("Cambiar de cámara, ahora: \(viewModel.activeFrameSource.rawValue)")
         }
         .padding(.horizontal, 24)
         // Room for the reactor rings around the microphone button
@@ -636,17 +669,17 @@ struct ContentView: View {
 
     private var micAccessibilityLabel: String {
         switch viewModel.state {
-        case .listening: return "Stop listening"
-        case .speaking: return "Interrupt speech"
-        case .disconnected: return "Connect"
-        case .standby: return "Speak – or just say \"Hey Claude\""
-        default: return "Speak"
+        case .listening: return "Dejar de escuchar"
+        case .speaking: return "Interrumpir"
+        case .disconnected: return "Conectar"
+        case .standby: return "Hablar, o decí \"Hey Claude\""
+        default: return "Hablar"
         }
     }
 
     private var routeColor: Color {
         switch viewModel.route {
-        case .pc: return .hudOK
+        case .pc: return viewModel.isReconnecting ? .hudWarn : .hudOK
         case .none: return .hudBad
         }
     }
@@ -660,15 +693,15 @@ struct ContentView: View {
 
     private var routeLabel: String {
         switch viewModel.route {
-        case .pc: return viewModel.isWatching ? "PC · watching" : "PC"
-        case .none: return "Offline"
+        case .pc: return viewModel.isReconnecting ? "PC…" : (viewModel.isWatching ? "PC · 👁" : "PC")
+        case .none: return "Sin PC"
         }
     }
 
     private var routeAccessibility: String {
         switch viewModel.route {
-        case .pc: return viewModel.isWatching ? "Connected to the PC, live watching is on" : "Connected to the PC"
-        case .none: return "Not connected"
+        case .pc: return viewModel.isWatching ? "Conectada a la PC, vigilando" : "Conectada a la PC"
+        case .none: return "Sin conexión"
         }
     }
 
@@ -695,7 +728,7 @@ struct PermissionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Confirm: \(request.toolName)", systemImage: "lock.shield.fill")
+            Label("Confirmar: \(request.toolName)", systemImage: "lock.shield.fill")
                 .font(.hudDisplay(13))
                 .textCase(.uppercase)
                 .foregroundStyle(Color.hudGold)
@@ -715,15 +748,15 @@ struct PermissionCard: View {
             }
             HStack {
                 Button(role: .destructive) { answer(false) } label: {
-                    Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
+                    Label("No", systemImage: "xmark").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(HUDButtonStyle(color: .hudBad))
                 Button { answer(true) } label: {
-                    Label("Allow", systemImage: "checkmark").frame(maxWidth: .infinity)
+                    Label("Permitir", systemImage: "checkmark").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(HUDButtonStyle(color: .hudOK, filled: true))
             }
-            Text("Say \"confirm\" to allow – anything else is a no.").font(.hudMono(10)).foregroundStyle(Color.hudMuted)
+            Text("Decí “confirmo” para aceptar. Cualquier otra cosa es un no.").font(.hudMono(10)).foregroundStyle(Color.hudMuted)
         }
         .padding(14)
         .hudPanel(border: Color.hudGold.opacity(0.7), glow: Color.hudGold.opacity(0.3), accent: .hudGold, tint: .hudGold)
@@ -794,16 +827,16 @@ struct RayBanLayer: View {
                 VStack(spacing: 18) {
                     lens
                     if status == .standby && isConnected {
-                        HUDLabel("Camera off")
-                        Text("The glasses only take a photo on demand – when you show or ask something (\"What is that?\").")
+                        HUDLabel("Cámara apagada")
+                        Text("Los lentes sacan una foto solo cuando preguntás por algo que ves: “¿Qué es esto?”")
                             .font(.subheadline)
                             .foregroundStyle(Color.hudMuted)
                             .multilineTextAlignment(.center)
                     } else if status.isConnected {
                         ProgressView().tint(.hudCyan)
-                        HUDLabel("Receiving image from the glasses …")
+                        HUDLabel("Recibiendo la imagen de los lentes…")
                     } else {
-                        Text(isConnected ? status.label : "Connect to the PC first")
+                        Text(isConnected ? status.label : "Primero conectá la PC")
                             .font(.hudMono(13))
                             .foregroundStyle(Color.hudMuted)
                             .multilineTextAlignment(.center)
@@ -846,7 +879,7 @@ struct BatteryBadge: View {
             Text("\(battery) %")
                 .font(.hudMono(11, weight: .medium))
                 .foregroundStyle(battery < 15 ? Color.hudBad : Color.hudInk)
-                .accessibilityLabel("Glasses battery \(battery) percent")
+                .accessibilityLabel("Batería de los lentes: \(battery) por ciento")
         }
     }
 }
@@ -898,7 +931,7 @@ struct TimersBar: View {
                         .hudPanel(border: Color.hudGold.opacity(0.7), glow: Color.hudGold.opacity(0.25), tint: .hudGold)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(timer.isAlarm ? "Alarm" : "Timer") \(timer.label), tap to delete")
+                    .accessibilityLabel("\(timer.isAlarm ? "Alarma" : "Temporizador") \(timer.label), tocá para borrar")
                 }
             }
             .padding(.horizontal, 16)
@@ -948,11 +981,11 @@ struct ActionConfirmationCard: View {
                 .buttonStyle(HUDButtonStyle(color: .hudOK, filled: true))
             }
             Button(role: .cancel, action: onCancel) {
-                Text("Cancel").frame(maxWidth: .infinity)
+                Text("Cancelar").frame(maxWidth: .infinity)
             }
             .buttonStyle(HUDButtonStyle(color: .hudMuted))
             if confirmation.options.count == 1 {
-                Text("Say \"confirm\" to allow – anything else is a no.").font(.hudMono(10)).foregroundStyle(Color.hudMuted)
+                Text("Decí “confirmo” para aceptar. Cualquier otra cosa es un no.").font(.hudMono(10)).foregroundStyle(Color.hudMuted)
             }
         }
         .padding(14)

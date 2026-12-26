@@ -5,12 +5,12 @@ import UIKit
 import MWDATCore
 
 enum SessionState: String {
-    case disconnected = "Disconnected"
-    case idle = "Ready"
-    case standby = "Say \"Hey Claude\""
-    case listening = "Listening"
-    case thinking = "Thinking"
-    case speaking = "Speaking"
+    case disconnected = "Sin conexión"
+    case idle = "Lista"
+    case standby = "Decí \"Hey Claude\""
+    case listening = "Escuchando"
+    case thinking = "Pensando"
+    case speaking = "Hablando"
 }
 
 /// Which route a question is currently taking to Claude
@@ -60,6 +60,13 @@ final class SessionViewModel: ObservableObject {
     /// Interval, timeout and resolution as configured on the PC
     @Published private(set) var watchSettings = WatchSettings()
 
+    /// Live mode: the camera stays on and every question goes out with the current image
+    @Published private(set) var isLive = false
+    /// The connection dropped a moment ago – the app reconnects quietly and keeps listening
+    @Published private(set) var isReconnecting = false
+    /// The last connection drops with time and reason (Settings → Registro de cortes)
+    @Published private(set) var dropLog: [String] = UserDefaults.standard.stringArray(forKey: SessionViewModel.dropLogKey) ?? []
+
     @Published var codeToast: DetectedCode?
 
     let modeManager = ModeManager()
@@ -74,6 +81,21 @@ final class SessionViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var watchdog: Task<Void, Never>?
     private var watchTask: Task<Void, Never>?
+    private var liveTask: Task<Void, Never>?
+    private var offlineTask: Task<Void, Never>?
+    private var droppedAt: Date?
+    private var lastFailure = ""
+    private var hasBeenConnected = false
+    /// A drop shorter than this is not mentioned at all
+    private static let offlineGrace: TimeInterval = 15
+    private static let dropLogKey = "RayBanClaude_DropLog"
+    private static let maxDropLog = 30
+    /// Live mode switches itself off after this time (battery, heat)
+    private static let liveLimit: TimeInterval = 600
+    /// Claude's last answer, for "repetí"
+    private var lastAnswer = ""
+    /// After a voice sample the app does not listen for a follow-up
+    private var isPreviewingVoice = false
     /// Fingerprint of the watch frame sent last – frames that barely differ are skipped
     private var lastWatchSignature: [UInt8]?
     /// Ticks in a row without a camera frame
@@ -82,7 +104,7 @@ final class SessionViewModel: ObservableObject {
     private let watchMissLimit = 2
     /// "PC unreachable" was already said for the current outage
     private var announcedUnreachable = false
-    static let unreachableAnnouncement = "PC unreachable."
+    static let unreachableAnnouncement = "Perdí la conexión con la PC."
     /// The photo Claude received last (for "Take a photo" → save to the photo library)
     private var lastPhoto: (data: Data, date: Date)?
     /// For this long the last photo still counts as "the photo from just now"
@@ -91,14 +113,12 @@ final class SessionViewModel: ObservableObject {
     private let ackTimeout: UInt64 = 10_000_000_000
     /// Without a reply from Claude, "Thinking" ends after this time
     private let replyTimeout: UInt64 = 180_000_000_000
-    /// After a reply, wait this long for a follow-up, then go back to the wake word
-    private let followUpTimeout: TimeInterval = 8
     /// After the double tap, wait this long for the question (as after "Hey Claude")
     private let gestureListenTimeout: TimeInterval = 7
     /// After a read-back, wait this long for "confirm"
     private let confirmListenTimeout: TimeInterval = 12
     /// Question for the capture button – `VisionIntent` recognizes from it that a photo is needed
-    static let gesturePhotoQuestion = "What do you see?"
+    static let gesturePhotoQuestion = "¿Qué ves?"
 
     init(config: ClaudeConfig = ClaudeConfig.load()) {
         self.config = config
@@ -147,12 +167,16 @@ final class SessionViewModel: ObservableObject {
 
     private func applyConfig() {
         bridge.updateConfig(config)
-        speechManager.setLanguage(config.speechLanguage)
+        speechManager.setLanguage(modeManager.activeMode.speechLanguage ?? config.speechLanguage)
+        speechManager.voiceIdentifier = config.voiceIdentifier
+        speechManager.voiceRate = Float(config.voiceRate)
         speechManager.setPauseThreshold(config.speechPauseThreshold)
         speechManager.wakeWordEnabled = config.wakeWordEnabled
+        // Talking by button means: microphone only while the user speaks – so no listening for "stop" either
+        speechManager.bargeInEnabled = config.wakeWordEnabled
         phoneActions.memory = config.memoryEnabled ? memory : nil
         cameraManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
-        rayBanManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
+        rayBanManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality, fastCamera: config.fastCamera)
         rayBanManager.gesturesEnabled = config.glassesGestures
     }
 
@@ -162,6 +186,16 @@ final class SessionViewModel: ObservableObject {
         [modeManager.objectWillChange, phoneActions.objectWillChange, memory.objectWillChange].forEach { publisher in
             publisher.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         }
+
+        // The English mode listens in English – switch the recognition together with the mode
+        modeManager.$activeMode
+            .dropFirst()
+            .sink { [weak self] mode in
+                guard let self else { return }
+                self.speechManager.setLanguage(mode.speechLanguage ?? self.config.speechLanguage)
+                if self.state == .standby { self.speechManager.enterStandby() }
+            }
+            .store(in: &cancellables)
 
         bridge.$state
             .sink { [weak self] state in self?.bridgeStateChanged(state) }
@@ -201,7 +235,7 @@ final class SessionViewModel: ObservableObject {
                 guard let self else { return }
                 self.currentTranscription = text
                 // Wake the camera while the question is still being spoken ("What does it say on the …") – saves waiting time
-                if self.speechManager.listenMode == .command, VisionIntent.needsImage(text) {
+                if self.speechManager.listenMode == .command, !text.isEmpty, self.wantsImage(text) {
                     self.activeSource.prepareCapture()
                 }
             }
@@ -230,25 +264,88 @@ final class SessionViewModel: ObservableObject {
         isConnected = bridgeState == .connected
         switch bridgeState {
         case .connected:
+            hasBeenConnected = true
+            endDrop()
             errorMessage = nil
             announcedUnreachable = false
         case .failed(let message):
-            errorMessage = message
-            connectionDown()
-            // Never fail silently: say it once per outage (the app keeps retrying on its own)
-            if !announcedUnreachable {
-                announcedUnreachable = true
-                announce(Self.unreachableAnnouncement)
+            lastFailure = message
+            // A wrong token does not heal by waiting
+            if bridge.needsPairing {
+                endDrop()
+                showOffline()
+            } else if hasBeenConnected, droppedAt == nil {
+                beginDrop(reason: message)
+            } else if !isReconnecting {
+                showOffline()
             }
-        case .disconnected, .connecting:
+        case .connecting:
+            if hasBeenConnected, droppedAt == nil {
+                beginDrop(reason: "Cambio de red")
+            } else if !isReconnecting {
+                connectionDown()
+            }
+        case .disconnected:
+            hasBeenConnected = false
+            endDrop()
             connectionDown()
         }
+    }
+
+    /// The connection is gone. Most drops last a second or two (change of network, Tailscale), so the microphone
+    /// stays on and nothing is said; only when it lasts longer does the app speak up.
+    private func beginDrop(reason: String) {
+        droppedAt = Date()
+        isReconnecting = true
+        appendToDropLog("\(Self.dropTime(Date())) · \(reason.split(separator: "\n").first.map(String.init) ?? reason)")
+        offlineTask?.cancel()
+        offlineTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.offlineGrace * 1_000_000_000))
+            guard !Task.isCancelled, let self, !self.isConnected else { return }
+            self.isReconnecting = false
+            self.showOffline()
+        }
+    }
+
+    private func endDrop() {
+        offlineTask?.cancel()
+        offlineTask = nil
+        isReconnecting = false
+        guard let since = droppedAt else { return }
+        droppedAt = nil
+        if isConnected { appendToDropLog("\(Self.dropTime(Date())) · Volvió en \(max(1, Int(Date().timeIntervalSince(since)))) s") }
+    }
+
+    private func showOffline() {
+        errorMessage = lastFailure.isEmpty ? "Sin conexión con la PC" : lastFailure
+        connectionDown()
+        // Never fail silently: say it once per outage (the app keeps retrying on its own)
+        guard !announcedUnreachable else { return }
+        announcedUnreachable = true
+        announce(Self.unreachableAnnouncement)
+    }
+
+    private func appendToDropLog(_ line: String) {
+        dropLog = Array((dropLog + [line]).suffix(Self.maxDropLog))
+        UserDefaults.standard.set(dropLog, forKey: Self.dropLogKey)
+    }
+
+    func clearDropLog() {
+        dropLog = []
+        UserDefaults.standard.removeObject(forKey: Self.dropLogKey)
+    }
+
+    private static func dropTime(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "dd/MM HH:mm:ss"
+        return formatter.string(from: date)
     }
 
     private func connectionDown() {
         finishProcessing()
         pendingPermission = nil
-        if isWatching { endWatching(reason: "disconnected") }
+        if isWatching { endWatching(reason: "sin conexión") }
+        setLive(false)
         guard state != .disconnected else { return }
         speechManager.releaseMicrophone()
         state = .disconnected
@@ -260,7 +357,8 @@ final class SessionViewModel: ObservableObject {
             try? AudioSessionManager.shared.configureForVoiceChat()
             self.syncMemory() // Claude on the PC gets the memory list with the first message
             if !self.activeSource.isRunning { self.startActiveFrameSource() }
-            self.goIdle()
+            // After a short drop the user may be in the middle of a sentence – don't cut it off
+            if self.speechManager.listenMode == nil || self.state == .disconnected { self.goIdle() }
         }
         bridge.onMemory = { [weak self] op, items in self?.applyMemoryFromPC(op: op, items: items) }
         bridge.onReply = { [weak self] reply in self?.handleReply(reply) }
@@ -269,7 +367,7 @@ final class SessionViewModel: ObservableObject {
             self.transcript[index].text = text
         }
         bridge.onAck = { [weak self] id in
-            guard let self, let index = self.transcript.firstIndex(where: { $0.id == id }) else { return }
+            guard let self, let index = self.transcript.firstIndex(where: { $0.id == id }), !self.transcript[index].delivered else { return }
             self.transcript[index].delivered = true
             self.armWatchdog(replyTimeout: true)
         }
@@ -307,15 +405,22 @@ final class SessionViewModel: ObservableObject {
         speechManager.onWakeWord = { [weak self] in
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             self?.state = .listening
+            self?.warmUpCamera()
         }
         speechManager.onSpeechFinished = { [weak self] in
             guard let self, self.state == .speaking else { return }
+            if self.isPreviewingVoice {
+                self.isPreviewingVoice = false
+                self.state = self.restingState
+                self.goIdle()
+                return
+            }
             // A read-back is open: listen for "confirm", whatever the follow-up setting says
             if self.awaitsConfirmation {
                 self.startListening(noSpeechTimeout: self.confirmListenTimeout)
             } else if self.config.autoListen && self.canTalk {
                 // Wait briefly for a follow-up – with the wake word, return to standby afterwards
-                self.startListening(noSpeechTimeout: self.config.wakeWordEnabled ? self.followUpTimeout : nil)
+                self.startListening(noSpeechTimeout: self.config.followUpSeconds)
             } else {
                 self.goIdle()
             }
@@ -337,14 +442,14 @@ final class SessionViewModel: ObservableObject {
         }
         phoneActions.onTimerFired = { [weak self] timer in
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            let text = timer.isAlarm ? "Alarm: \(timer.label)." : "Your timer \(timer.label) has finished."
+            let text = timer.isAlarm ? "Alarma: \(timer.label)." : "Terminó el temporizador \(timer.label)."
             self?.transcript.append(TranscriptMessage(role: .system, text: "⏱ \(text)"))
             self?.speak(text)
         }
     }
 
     /// PC connected → PC; otherwise nothing (there is no route without your own PC)
-    var route: Route { isConnected ? .pc : .none }
+    var route: Route { isConnected || isReconnecting ? .pc : .none }
 
     /// Can a question be asked right now?
     var canTalk: Bool { route != .none }
@@ -373,7 +478,9 @@ final class SessionViewModel: ObservableObject {
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .background:
-            if !config.listenWhenLocked {
+            // Without the wake word nothing keeps the app awake in the background, so the glasses are released cleanly
+            if !config.listenWhenLocked || !config.wakeWordEnabled {
+                setLive(false)
                 speechManager.releaseMicrophone()
                 // End the glasses session cleanly before the app is suspended – otherwise the glasses can get stuck
                 rayBanManager.releaseCamera()
@@ -394,14 +501,15 @@ final class SessionViewModel: ObservableObject {
     func connect() async {
         errorMessage = nil
         guard config.isConfigured else {
-            errorMessage = "Not paired yet – scan the QR code in the PC dashboard"
+            errorMessage = "Todavía no está vinculada. Escaneá el código QR del panel de la PC"
             return
         }
         await bridge.connect()
     }
 
     func disconnect() {
-        if isWatching { endWatching(reason: "disconnected") }
+        if isWatching { endWatching(reason: "sin conexión") }
+        setLive(false)
         speechManager.releaseMicrophone()
         speechManager.stopSpeaking()
         cameraManager.stop()
@@ -428,7 +536,7 @@ final class SessionViewModel: ObservableObject {
             do {
                 _ = try await Wearables.shared.handleUrl(url)
             } catch {
-                errorMessage = "Meta AI callback failed: \(error.localizedDescription)"
+                errorMessage = "Falló la vuelta desde Meta AI: \(error.localizedDescription)"
             }
         }
     }
@@ -442,7 +550,7 @@ final class SessionViewModel: ObservableObject {
         updated.gatewayPort = pairing.port
         updated.channelToken = pairing.token
         config = updated
-        notice = "Paired with \(pairing.host)"
+        notice = "Vinculada con \(pairing.host)"
         Task { await connect() }
     }
 
@@ -482,7 +590,7 @@ final class SessionViewModel: ObservableObject {
 
     private func handleDetectedCode(_ code: DetectedCode) {
         if modeManager.activeMode.id == VisionMode.qrScanner.id {
-            Task { await sendText("I scanned a \(code.typeLabel) code: \(code.value). What is this?") }
+            Task { await sendText("Escaneé un código \(code.typeLabel): \(code.value). ¿Qué es?") }
             return
         }
         codeToast = code
@@ -493,13 +601,13 @@ final class SessionViewModel: ObservableObject {
 
     func sendCodeToChat(_ code: DetectedCode) {
         codeToast = nil
-        Task { await sendText("I scanned a \(code.typeLabel) code: \(code.value). What is this?") }
+        Task { await sendText("Escaneé un código \(code.typeLabel): \(code.value). ¿Qué es?") }
     }
 
     func copyCodeToClipboard(_ code: DetectedCode) {
         UIPasteboard.general.string = code.value
         codeToast = nil
-        notice = "Copied"
+        notice = "Copiado"
     }
 
     // MARK: - Speech
@@ -540,13 +648,16 @@ final class SessionViewModel: ObservableObject {
     private func handleGlassesGesture(_ gesture: GlassesGesture) {
         guard activeFrameSource == .rayBan else { return }
         guard canTalk else {
-            notice = "Not connected to the PC"
+            notice = "Sin conexión con la PC"
             return
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         switch gesture {
         case .listen:
+            speechManager.stopSpeaking()
+            Chime.shared.play()
             startListening(noSpeechTimeout: gestureListenTimeout)
+            warmUpCamera()
         case .photo:
             speechManager.stopSpeaking()
             rayBanManager.prepareCapture() // Wake the camera before the question goes out
@@ -589,12 +700,13 @@ final class SessionViewModel: ObservableObject {
             return
         }
         guard !isProcessing else {
-            notice = "Claude is still answering – wait a moment"
+            notice = "Claude todavía está respondiendo"
             goIdle()
             return
         }
-        guard isConnected else {
-            errorMessage = "Not connected to the PC"
+        // During a short drop the question is kept and sent when the connection is back
+        guard canTalk else {
+            errorMessage = "Sin conexión con la PC"
             announce(Self.unreachableAnnouncement)
             return
         }
@@ -606,14 +718,13 @@ final class SessionViewModel: ObservableObject {
         errorMessage = nil
         goIdle() // while Claude is thinking, the app keeps responding to "Hey Claude"
         // Like Meta AI: photo only if the question needs one – otherwise the camera stays off
-        let image = VisionIntent.needsImage(text) ? await photoForQuestion() : nil
+        let image = wantsImage(text) ? await photoForQuestion(text) : nil
         do {
             let message = ClaudeBridge.Outgoing(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode, image: image)
             if image != nil {
                 try await deliverPhoto(message)
             } else {
-                armWatchdog(replyTimeout: false)
-                try await bridge.send(message)
+                try await bridge.sendQuestion(message)
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -632,6 +743,88 @@ final class SessionViewModel: ObservableObject {
         case .stopWatching:
             await requestWatchingStop()
             goIdle()
+        case .startLive:
+            setLive(true)
+            goIdle()
+        case .stopLive:
+            setLive(false)
+            goIdle()
+        case .repeatAnswer:
+            repeatAnswer()
+        case .slower:
+            changeVoiceRate(by: -Self.voiceRateStep)
+        case .faster:
+            changeVoiceRate(by: Self.voiceRateStep)
+        }
+    }
+
+    // MARK: - Voice
+
+    private static let voiceRateStep = 0.05
+
+    private func repeatAnswer() {
+        speak(lastAnswer.isEmpty ? "Todavía no te dije nada." : lastAnswer)
+    }
+
+    private func changeVoiceRate(by step: Double) {
+        let range = ClaudeConfig.voiceRates
+        config.voiceRate = min(max(config.voiceRate + step, range.lowerBound), range.upperBound)
+        repeatAnswer()
+    }
+
+    /// Say a sample with the chosen voice (Settings)
+    func previewVoice() {
+        guard speechManager.listenMode != .command, state != .thinking else { return }
+        isPreviewingVoice = true
+        speak("Hola, soy Claude. Así te voy a hablar por los lentes.")
+    }
+
+    // MARK: - Camera: live mode and warm-up
+
+    /// Does this question go out with an image?
+    private func wantsImage(_ text: String) -> Bool {
+        isLive || modeManager.activeMode.alwaysTakesPhoto || VisionIntent.needsImage(text)
+    }
+
+    /// Fast camera: in modes that look at paper or a board, start the camera before the question is finished
+    private func warmUpCamera() {
+        guard config.fastCamera, activeFrameSource == .rayBan, modeManager.activeMode.isCloseUp else { return }
+        activeSource.prepareCapture()
+    }
+
+    func toggleLive() { setLive(!isLive) }
+
+    /// Live mode keeps the camera on, so an answer never waits for a photo. Nothing is sent until the user asks.
+    private func setLive(_ on: Bool) {
+        guard on != isLive else { return }
+        liveTask?.cancel()
+        liveTask = nil
+        guard on else {
+            isLive = false
+            rayBanManager.finishCapture()
+            Chime.shared.play(.watchOff)
+            transcript.append(TranscriptMessage(role: .system, text: "🎥 Modo en vivo apagado"))
+            return
+        }
+        guard canTalk else {
+            notice = "Sin conexión con la PC"
+            return
+        }
+        isLive = true
+        Chime.shared.play(.watchOn)
+        transcript.append(TranscriptMessage(role: .system, text: "🎥 Modo en vivo: preguntame por lo que estás viendo"))
+        let deadline = Date().addingTimeInterval(Self.liveLimit)
+        liveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isLive else { return }
+                guard Date() < deadline else {
+                    self.notice = "El modo en vivo se apagó solo"
+                    self.setLive(false)
+                    return
+                }
+                self.activeSource.prepareCapture() // every call extends the camera's grace period
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
         }
     }
 
@@ -652,7 +845,7 @@ final class SessionViewModel: ObservableObject {
 
     func requestWatchingStop() async {
         guard isWatching else {
-            notice = "Watching is off"
+            notice = "No estoy vigilando nada"
             return
         }
         endWatching(reason: "user")
@@ -679,7 +872,7 @@ final class SessionViewModel: ObservableObject {
         lastWatchSignature = nil
         watchMisses = 0
         Chime.shared.play(.watchOn)
-        transcript.append(TranscriptMessage(role: .system, text: "👁 Watching started" + (watchGoal.map { ": \($0)" } ?? "")))
+        transcript.append(TranscriptMessage(role: .system, text: "👁 Vigilando" + (watchGoal.map { ": \($0)" } ?? "")))
         let settings = watchSettings
         watchTask?.cancel()
         watchTask = Task { [weak self] in
@@ -698,6 +891,8 @@ final class SessionViewModel: ObservableObject {
         }
     }
 
+    private static let watchEndReasons = ["user": "lo pediste", "claude": "lo pediste", "off": "apagado", "disconnected": "sin conexión"]
+
     private func endWatching(reason: String) {
         guard isWatching else { return }
         isWatching = false
@@ -706,9 +901,9 @@ final class SessionViewModel: ObservableObject {
         watchTask?.cancel()
         watchTask = nil
         Chime.shared.play(.watchOff)
-        let why = reason == "timeout" ? "after \(Int(watchSettings.timeoutMinutes)) minutes" : reason
-        transcript.append(TranscriptMessage(role: .system, text: "👁 Watching stopped (\(why))"))
-        if reason == "timeout" { notice = "Watching switched itself off" }
+        let why = reason == "timeout" ? "pasaron \(Int(watchSettings.timeoutMinutes)) minutos" : (Self.watchEndReasons[reason] ?? reason)
+        transcript.append(TranscriptMessage(role: .system, text: "👁 Dejé de vigilar (\(why))"))
+        if reason == "timeout" { notice = "La vigilancia se apagó sola" }
     }
 
     /// One tick: fetch a frame, downscale it, and send it only if the picture changed noticeably.
@@ -746,7 +941,13 @@ final class SessionViewModel: ObservableObject {
     }
 
     /// Photo for a question: iPhone viewfinder → current frame; glasses → briefly turn the camera on, take a photo, turn it off again
-    private func photoForQuestion() async -> Data? {
+    private func photoForQuestion(_ text: String) async -> Data? {
+        // Camera already running: its live image is there at once. Small print and boards still get a real photo.
+        if activeFrameSource == .rayBan, config.fastCamera || isLive, activeSource.isRunning,
+           !modeManager.activeMode.isCloseUp, !VisionIntent.needsDetail(text), let frame = activeSource.consumeFrame() {
+            lastPhoto = (frame, Date())
+            return PhotoScaler.shrink(frame)
+        }
         if activeFrameSource == .iPhone, let frame = activeSource.consumeFrame() {
             lastPhoto = (frame, Date())
             return frame
@@ -754,8 +955,8 @@ final class SessionViewModel: ObservableObject {
         let photo = await takePhoto()
         if photo == nil {
             notice = activeFrameSource == .rayBan
-                ? "Glasses could not take a photo – asking without an image"
-                : "No camera image – asking without an image"
+                ? "Los lentes no pudieron sacar la foto. Pregunto sin imagen"
+                : "No hay imagen de la cámara. Pregunto sin foto"
         }
         return photo
     }
@@ -764,20 +965,18 @@ final class SessionViewModel: ObservableObject {
     /// the iPhone camera steps in (if the app is open).
     private func takePhoto() async -> Data? {
         let fromGlasses = activeFrameSource == .rayBan
-        photoNote(fromGlasses ? "📷 Taking a photo with the glasses …" : "📷 Taking a photo with the iPhone …")
         var captured = await captureWithLimit()
         if captured == nil, fromGlasses {
-            photoNote("⚠️ No photo from the glasses (\(rayBanManager.connectionStatus.label))")
+            photoNote("⚠️ Los lentes no mandaron la foto (\(rayBanManager.connectionStatus.label))")
             if let fallback = await iPhoneFallbackPhoto() {
-                notice = "Glasses not ready – photo with the iPhone camera"
-                photoNote("📷 Using the iPhone camera instead")
+                photoNote("📷 Uso la cámara del iPhone")
                 captured = fallback
             }
         }
         guard let original = captured else { return nil }
         let photo = PhotoScaler.shrink(original)
         lastPhoto = (original, Date())
-        photoNote("📸 Photo ready (\(photo.count / 1000) KB) – sending …")
+        Chime.shared.play(.photo)
         return photo
     }
 
@@ -809,9 +1008,9 @@ final class SessionViewModel: ObservableObject {
     private func deliverPhoto(_ message: ClaudeBridge.Outgoing) async throws {
         do {
             try await bridge.sendPhoto(message)
-            photoNote("✅ Photo delivered to the PC")
+            photoNote("📸 Foto enviada")
         } catch {
-            photoNote("❌ Photo not delivered: \(error.localizedDescription)")
+            photoNote("❌ No pude enviar la foto: \(error.localizedDescription)")
             throw error
         }
     }
@@ -841,6 +1040,7 @@ final class SessionViewModel: ObservableObject {
         transcript.append(TranscriptMessage(id: reply.id, role: .assistant, text: reply.text, attachments: reply.attachments))
         guard reply.isWatch else {
             finishProcessing()
+            lastAnswer = reply.text
             speak(reply.text)
             return
         }
@@ -859,7 +1059,7 @@ final class SessionViewModel: ObservableObject {
         speechManager.stopListening()
         speechManager.bargeInEnabled = false
         speechManager.speak(text)
-        speechManager.bargeInEnabled = true
+        speechManager.bargeInEnabled = config.wakeWordEnabled
     }
 
     private func finishProcessing() {
@@ -872,13 +1072,14 @@ final class SessionViewModel: ObservableObject {
     /// The app used to get stuck on "Thinking" forever without a reply.
     private func armWatchdog(replyTimeout: Bool) {
         watchdog?.cancel()
+        guard isProcessing else { return }
         let delay = replyTimeout ? self.replyTimeout : ackTimeout
         watchdog = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled, let self, self.isProcessing else { return }
             self.errorMessage = replyTimeout
-                ? "No reply from Claude – is Claude Code still running? Check the terminal for approvals."
-                : "Message did not arrive – is Claude Code running with the channel?"
+                ? "Claude no respondió. Fijate si la ventana de start-glasses está abierta o espera que aceptes algo."
+                : "El mensaje no llegó. ¿Está abierta la ventana de start-glasses?"
             self.finishProcessing()
         }
     }
@@ -886,10 +1087,10 @@ final class SessionViewModel: ObservableObject {
     // MARK: - Photo on request (tool request_photo)
 
     private func handleCaptureRequest(id: String, reason: String?) async {
-        notice = "📸 Claude is taking a photo" + (reason.map { ": \($0)" } ?? "")
+        notice = "📸 Claude pidió una foto"
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         let photo = await takePhoto()
-        if photo == nil { notice = "Photo not possible – glasses ready?" }
+        if photo == nil { notice = "No pude sacar la foto. ¿Están listos los lentes?" }
         do {
             // Reply even without a photo – otherwise Claude waits in vain
             let message = ClaudeBridge.Outgoing(id: "photo-\(UUID().uuidString.prefix(8))",
@@ -928,7 +1129,7 @@ final class SessionViewModel: ObservableObject {
 
     func dismissAction() {
         phoneActions.dismissConfirmation()
-        transcript.append(TranscriptMessage(role: .system, text: "⛔ Cancelled"))
+        transcript.append(TranscriptMessage(role: .system, text: "⛔ Cancelado"))
     }
 
     // MARK: - Memory
@@ -950,10 +1151,10 @@ final class SessionViewModel: ObservableObject {
         switch op {
         case "add":
             items.forEach { memory.add($0, notify: false) }
-            transcript.append(TranscriptMessage(role: .system, text: "🧠 Remembered: \(items.joined(separator: ", "))"))
+            transcript.append(TranscriptMessage(role: .system, text: "🧠 Anotado: \(items.joined(separator: ", "))"))
         case "remove":
             memory.remove(texts: items, notify: false)
-            transcript.append(TranscriptMessage(role: .system, text: "🧠 Forgotten: \(items.joined(separator: ", "))"))
+            transcript.append(TranscriptMessage(role: .system, text: "🧠 Olvidado: \(items.joined(separator: ", "))"))
         default:
             break
         }
@@ -969,8 +1170,8 @@ final class SessionViewModel: ObservableObject {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
         // Hands-free: read the action back in one sentence, then wait for the confirmation word.
         // The word itself is not spoken here, so the microphone cannot pick it up from the speakers.
-        let action = request.description.isEmpty ? "Claude wants to use \(request.toolName)." : request.description
-        speak("\(action) To go ahead, say the confirmation word.")
+        let action = request.description.isEmpty ? "Claude quiere usar \(request.toolName)." : request.description
+        speak("\(action) ¿Querés que siga? Decime la palabra de confirmación.")
     }
 
     func answerPermission(_ request: PermissionRequest, allow: Bool) async {
@@ -978,7 +1179,7 @@ final class SessionViewModel: ObservableObject {
         pendingPermission = nil
         do {
             try await bridge.sendPermission(requestId: request.id, allow: allow)
-            transcript.append(TranscriptMessage(role: .system, text: allow ? "✅ Confirmed: \(request.toolName)" : "⛔ Not confirmed: \(request.toolName)"))
+            transcript.append(TranscriptMessage(role: .system, text: allow ? "✅ Confirmado: \(request.toolName)" : "⛔ No confirmado: \(request.toolName)"))
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -990,6 +1191,12 @@ final class SessionViewModel: ObservableObject {
     }
 
     // MARK: - History
+
+    /// Once per start, when the 7-day signature is about to run out
+    func showExpiryWarning() {
+        guard let warning = AppExpiry.warning else { return }
+        transcript.append(TranscriptMessage(role: .system, text: warning))
+    }
 
     func resetConversation() {
         transcript.removeAll()

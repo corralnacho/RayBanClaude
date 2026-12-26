@@ -38,13 +38,13 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     // MARK: Device status
 
-    @Published private(set) var glassesName: String = "Not connected"
+    @Published private(set) var glassesName: String = "Sin conectar"
     @Published private(set) var deviceModel: String?
     @Published private(set) var batteryLevel: Int?
     @Published private(set) var hingesOpen: Bool?
     @Published private(set) var hasActiveDevice: Bool = false
     @Published private(set) var isRegistered: Bool = false
-    @Published private(set) var registrationLabel: String = "Not registered"
+    @Published private(set) var registrationLabel: String = "Sin vincular"
     @Published private(set) var updateHint: String?
 
     // MARK: Gestures
@@ -119,13 +119,17 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private let hfpSettleDelay: UInt64 = 2_000_000_000       // 2 s according to the Meta docs
     private let photoTimeout: UInt64 = 12_000_000_000         // 12 s
     /// How long the camera stays on after a photo (for quick follow-up questions), then it switches off
-    private let cameraKeepAlive: UInt64 = 15_000_000_000      // 15 s
+    private var cameraKeepAlive: UInt64 { fastCamera ? 45_000_000_000 : 15_000_000_000 } // 45 s / 15 s
+    /// Camera no longer needed (live mode switched off): release it almost at once
+    private let quickRelease: UInt64 = 1_000_000_000          // 1 s
+    /// Keep the camera warm longer and wait less before a photo (Settings → Cámara rápida)
+    private var fastCamera = true
     /// Wait at most this long for a running stream
     private let streamReadyTimeout: TimeInterval = 15
     /// Camera restart on the running session – then fall back: rebuild the session
     private let cameraRestartTimeout: TimeInterval = 8
     /// Let the exposure settle briefly after the camera starts
-    private let exposureSettleDelay: UInt64 = 400_000_000      // 0.4 s
+    private var exposureSettleDelay: UInt64 { fastCamera ? 200_000_000 : 400_000_000 } // 0.2 s / 0.4 s
     /// A photo that is nearly black is retried this many times, after `blackRetryDelay`
     private let blackPhotoRetries = 2
     private let blackRetryDelay: UInt64 = 1_000_000_000        // 1 s
@@ -146,7 +150,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// If a session ran this long, earlier failed attempts no longer count
     private let stableSessionDuration: TimeInterval = 60
 
-    private static let pausedMessage = "Paused – tap the glasses' touchpad to resume"
+    private static let pausedMessage = "En pausa. Tocá la patilla para seguir"
 
     private var wearables: any WearablesInterface { Wearables.shared }
 
@@ -156,7 +160,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// Status without a running camera
     private var restingStatus: FrameSourceStatus { sessionPaused ? .error(Self.pausedMessage) : .standby }
 
-    func configure(frameInterval: TimeInterval = 1.0, jpegQuality: CGFloat = 0.85) {
+    func configure(frameInterval: TimeInterval = 1.0, jpegQuality: CGFloat = 0.85, fastCamera: Bool = true) {
+        self.fastCamera = fastCamera
         gate.update(frameInterval: frameInterval, jpegQuality: jpegQuality)
     }
 
@@ -164,7 +169,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     func startMonitoringRegistration() {
         guard WearablesSupport.isConfigured else {
-            registrationLabel = "Meta SDK not available"
+            registrationLabel = "El kit de Meta no está disponible"
             return
         }
         updateRegistration(wearables.registrationState)
@@ -181,19 +186,19 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         switch state {
         case .registered:
             isRegistered = true
-            registrationLabel = "Registered"
+            registrationLabel = "Vinculados"
         case .registering:
             isRegistered = false
-            registrationLabel = "Registering …"
+            registrationLabel = "Vinculando…"
         case .available:
             isRegistered = false
-            registrationLabel = "Not registered"
+            registrationLabel = "Sin vincular"
         case .unavailable:
             isRegistered = false
-            registrationLabel = "Meta AI app missing"
+            registrationLabel = "Falta la app Meta AI"
         @unknown default:
             isRegistered = false
-            registrationLabel = "Unknown"
+            registrationLabel = "Desconocido"
         }
     }
 
@@ -203,7 +208,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             connectionStatus = .connecting
             try await wearables.startRegistration()
         } catch {
-            connectionStatus = .error("Registration failed: \(error.localizedDescription)")
+            connectionStatus = .error("No se pudieron vincular: \(error.localizedDescription)")
         }
     }
 
@@ -212,7 +217,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         do {
             try await wearables.startUnregistration()
         } catch {
-            connectionStatus = .error("Unregistering failed: \(error.localizedDescription)")
+            connectionStatus = .error("No se pudieron desvincular: \(error.localizedDescription)")
         }
     }
 
@@ -252,6 +257,12 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             await self?.startStreaming()
             self?.startTask = nil
         }
+    }
+
+    /// The camera is not needed any longer – don't wait for the grace period
+    func finishCapture() {
+        guard isArmed, camera != nil || startTask != nil else { return }
+        scheduleIdleStop(after: quickRelease)
     }
 
     /// Trigger a photo directly on the glasses (sharper than a video frame). Starts the camera on
@@ -330,10 +341,11 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     }
 
     /// After the grace period without another photo: release the camera (and the session too, without gestures)
-    private func scheduleIdleStop() {
+    private func scheduleIdleStop(after delay: UInt64? = nil) {
         idleStopTask?.cancel()
-        idleStopTask = Task { [weak self, cameraKeepAlive] in
-            try? await Task.sleep(nanoseconds: cameraKeepAlive)
+        let wait = delay ?? cameraKeepAlive
+        idleStopTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: wait)
             guard !Task.isCancelled, let self, self.isArmed else { return }
             self.startTask?.cancel()
             self.startTask = nil
@@ -373,23 +385,23 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// SDK ready, glasses registered, camera permission granted? (Granting may open the Meta AI app once)
     private func ensureAccess() async -> Bool {
         guard WearablesSupport.isConfigured else {
-            connectionStatus = .error("Meta SDK not available – restart the app")
+            connectionStatus = .error("El kit de Meta no está disponible. Reiniciá la app")
             return false
         }
         guard wearables.registrationState == .registered else {
-            connectionStatus = .error("Connect the glasses first: Settings → “Connect glasses via Meta AI”")
+            connectionStatus = .error("Primero vinculá los lentes: Ajustes → “Vincular lentes con Meta AI”")
             await register()
             return false
         }
         do {
             if try await wearables.checkPermissionStatus(.camera) != .granted {
                 guard try await wearables.requestPermission(.camera) == .granted else {
-                    connectionStatus = .error("Camera permission denied – allow it in the Meta AI app")
+                    connectionStatus = .error("Permiso de cámara rechazado. Aceptalo en Meta AI")
                     return false
                 }
             }
         } catch {
-            connectionStatus = .error("Camera permission not possible: \(error.localizedDescription)")
+            connectionStatus = .error("No se pudo pedir el permiso de cámara: \(error.localizedDescription)")
             return false
         }
         return true
@@ -457,7 +469,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             // Named device, not AutoDeviceSelector: that one fills in asynchronously and is still
             // empty right after the tap, which fails with noEligibleDevice (see Meta's BirdSpotter sample)
             guard let identifier = await pairedDeviceIdentifier() else {
-                connectionStatus = .error("No paired glasses found. Connect them in the Meta AI app, then \"Connect glasses via Meta AI\".")
+                connectionStatus = .error("No encontré lentes vinculados. Conectalos en Meta AI y tocá “Vincular lentes con Meta AI”.")
                 return nil
             }
             session = try wearables.createSession(deviceSelector: SpecificDeviceSelector(device: identifier))
@@ -479,7 +491,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
         guard await waitUntilStarted(session), deviceSession === session else {
             if deviceSession === session {
-                teardown(status: .error("Glasses not responding. Switched on, temples open, within Bluetooth range?"))
+                teardown(status: .error("Los lentes no responden. ¿Están prendidos, abiertos y cerca?"))
             }
             return nil
         }
@@ -513,7 +525,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         let cam: Camera
         do {
             guard let created = try session.addCamera(config: streamConfig) else {
-                failCamera("Glasses camera not available")
+                failCamera("La cámara de los lentes no está disponible")
                 return
             }
             cam = created
@@ -526,6 +538,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         subscribe(to: cam)
 
         // 4. Set up audio over the glasses (HFP) BEFORE starting the stream and let it settle briefly the first time
+        // While the app is listening through the glasses, HFP is already up and there is nothing to wait for
+        if AudioSessionManager.shared.isBluetoothInputActive { audioSettled = true }
         try? AudioSessionManager.shared.configureForVoiceChat()
         if !audioSettled {
             try? await Task.sleep(nanoseconds: hfpSettleDelay)
@@ -791,7 +805,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
         guard let attached else {
             // Session is running, but the glasses offer no gestures – a fact, not an error
-            gestureHint = "These glasses report no gestures"
+            gestureHint = "Estos lentes no avisan los gestos"
             return
         }
         inputs = attached
@@ -818,7 +832,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private func retryInputs(on session: DeviceSession) {
         guard !inputsBlocked, inputsAttachTask == nil else { return }
         guard inputsRetries < maxInputsRetries else {
-            gestureHint = "Glasses gestures are not responding – switch the glasses off and on"
+            gestureHint = "El botón no responde. Apagá y prendé los lentes"
             return
         }
         inputsRetries += 1
@@ -863,11 +877,11 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         case .permissionDenied:
             inputsBlocked = true
             gesturesActive = false
-            gestureHint = "Gestures not enabled – is developer mode on in the Meta AI app?"
+            gestureHint = "Gestos desactivados. ¿Está prendido Developer Mode en Meta AI?"
         case .capabilityUnavailable:
             inputsBlocked = true
             gesturesActive = false
-            gestureHint = "These glasses offer no gestures to apps"
+            gestureHint = "Estos lentes no comparten los gestos con las apps"
         default:
             // Reattaching handles everything else (errors leave the capability attached)
             if let session = deviceSession { retryInputs(on: session) }
@@ -880,12 +894,15 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         print("[Glasses] Gesture: \(event)")
         switch event {
         case .select:
-            // Double tap on the touchpad (single tap and hold stay with the system)
-            onGesture?(.listen)
+            // Double tap on the touchpad stays with the music (Spotify) – deliberately no action
+            break
         case .capture(let pressType, _, _):
-            // Short press only – hold and double press stay unused
-            guard pressType == .shortPress else { return }
-            onGesture?(.photo)
+            // Hold the photo button = talk, short press = "What do you see?"
+            switch pressType {
+            case .hold: onGesture?(.listen)
+            case .shortPress: onGesture?(.photo)
+            default: break
+            }
         case .button:
             // Action button (Oakley Meta Vanguard) like double tap
             onGesture?(.listen)
@@ -909,8 +926,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         deviceModel = Self.modelName(device.deviceType())
         apply(DeviceState(linkState: device.linkState, batteryLevel: device.batteryLevel, hingeState: device.hingeState))
         switch device.compatibility() {
-        case .deviceUpdateRequired: updateHint = "Glasses update required: open the Meta AI app and update the firmware."
-        case .sdkUpdateRequired: updateHint = "This app version is too old for the glasses firmware – please update RayBan Claude."
+        case .deviceUpdateRequired: updateHint = "Hay que actualizar los lentes desde Meta AI."
+        case .sdkUpdateRequired: updateHint = "Esta versión de la app es vieja para tus lentes. Hay que actualizarla."
         default: updateHint = nil
         }
         device.addDeviceStateListener { [weak self] state in
@@ -941,7 +958,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         case .oakleyMetaHSTN: return "Oakley Meta HSTN"
         case .oakleyMetaVanguard: return "Oakley Meta Vanguard"
         case .metaGlasses: return "Meta glasses"
-        default: return "Unknown glasses"
+        default: return "Lentes desconocidos"
         }
     }
 
@@ -954,31 +971,31 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     private func describe(_ error: DeviceSessionError) -> String {
         switch error {
-        case .noEligibleDevice: return "No glasses found. Switch them on, open the temples, connected in the Meta AI app?"
-        case .sessionAlreadyExists: return "The glasses are already in use by another app."
-        case .thermalCritical, .thermalEmergency: return "Glasses too warm – let them cool down briefly."
-        case .batteryCritical: return "Glasses battery almost empty – please charge."
-        case .peakPowerShutdown: return "Glasses shut down due to a power spike – wait a moment."
-        case .datAppOnTheGlassesUpdateRequired: return "Update needed on the glasses – the Meta AI app will open."
-        case .insufficientSDKVersion: return "This app version is too old for the glasses – please update RayBan Claude."
-        case .dwaUnavailable, .dwaOutOfStuRange: return "Glasses software reports a problem – open the Meta AI app and update the glasses."
-        default: return "Glasses session failed: \(error.localizedDescription)"
+        case .noEligibleDevice: return "No encontré los lentes. Prendelos, abrilos y fijate que estén conectados en Meta AI."
+        case .sessionAlreadyExists: return "Otra app está usando los lentes."
+        case .thermalCritical, .thermalEmergency: return "Los lentes están calientes. Dejalos enfriar un rato."
+        case .batteryCritical: return "Queda muy poca batería en los lentes. Cargalos."
+        case .peakPowerShutdown: return "Los lentes se apagaron por consumo. Esperá un momento."
+        case .datAppOnTheGlassesUpdateRequired: return "Los lentes necesitan una actualización. Se va a abrir Meta AI."
+        case .insufficientSDKVersion: return "Esta versión de la app es vieja para los lentes. Hay que actualizarla."
+        case .dwaUnavailable, .dwaOutOfStuRange: return "Los lentes avisan un problema. Abrí Meta AI y actualizalos."
+        default: return "Falló la conexión con los lentes: \(error.localizedDescription)"
         }
     }
 
     private func describe(_ error: StreamError) -> String {
         switch error {
-        case .deviceNotFound: return "Glasses not found. Switch them on and open the temples."
-        case .deviceNotConnected: return "Glasses disconnected – check Bluetooth."
-        case .permissionDenied: return "Camera permission missing – allow it in the Meta AI app."
-        case .hingesClosed: return "Temples closed – open them to continue."
-        case .thermalHot: return "Glasses too warm – stream paused."
-        case .batteryLow: return "Glasses battery low – please charge."
-        case .peakPowerLimit: return "Power limit reached – wait a moment."
-        case .timeout: return "Timed out – try again."
-        case .videoStreamingError, .audioStreamingError: return "Video stream interrupted – reconnect."
-        case .internalError: return "Internal SDK error – restart the app."
-        default: return "Glasses error: \(error.localizedDescription)"
+        case .deviceNotFound: return "No encontré los lentes. Prendelos y abrilos."
+        case .deviceNotConnected: return "Los lentes se desconectaron. Revisá el Bluetooth."
+        case .permissionDenied: return "Falta el permiso de cámara. Aceptalo en Meta AI."
+        case .hingesClosed: return "Los lentes están cerrados. Abrilos para seguir."
+        case .thermalHot: return "Los lentes están calientes. Pausé la cámara."
+        case .batteryLow: return "Poca batería en los lentes. Cargalos."
+        case .peakPowerLimit: return "Llegaron al límite de consumo. Esperá un momento."
+        case .timeout: return "Tardó demasiado. Probá de nuevo."
+        case .videoStreamingError, .audioStreamingError: return "Se cortó la cámara. Probá de nuevo."
+        case .internalError: return "Error interno del kit de Meta. Reiniciá la app."
+        default: return "Error de los lentes: \(error.localizedDescription)"
         }
     }
 }

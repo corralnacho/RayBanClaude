@@ -72,6 +72,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
     private var isManualDisconnect = false
     /// Set on 401/429 – then do not reconnect endlessly, leave the message in place
     private var authFailure: String?
+    /// The PC refused the token: only scanning the QR code again helps, waiting does not
+    var needsPairing: Bool { authFailure != nil }
     private var pingTimer: Timer?
     /// Longest pause between two reconnect attempts
     private let maxReconnectDelay: TimeInterval = 30
@@ -172,11 +174,11 @@ final class ClaudeBridge: NSObject, ObservableObject {
         }
         activeHost = hostQueue.removeFirst()
         guard let wsURL = activeConfig.wsURL else {
-            state = .failed("PC address missing – scan the QR code in the dashboard")
+            state = .failed("Falta la dirección de la PC. Escaneá el código QR del panel")
             return
         }
         guard !config.channelToken.isEmpty else {
-            state = .failed("Token missing – scan the QR code in the dashboard")
+            state = .failed("Falta la clave. Escaneá el código QR del panel")
             return
         }
         closeSocket()
@@ -320,7 +322,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
     private func connectionLost(reason: String? = nil) {
         let wasConnecting = state == .connecting
         if wasConnecting {
-            attemptFailures.append(AddressFailure(host: activeHost, reason: reason ?? "the connection was closed"))
+            attemptFailures.append(AddressFailure(host: activeHost, reason: reason ?? "se cerró la conexión"))
         }
         closeSocket()
         if let authFailure {
@@ -336,16 +338,16 @@ final class ClaudeBridge: NSObject, ObservableObject {
         hostQueue.removeAll()
         isRemote = false
         // Say which address failed and why – "not reachable" alone hides causes like a blocked insecure connection
-        state = .failed(wasConnecting ? ([unreachableMessage] + attemptFailures.map(\.summary)).joined(separator: "\n") : "Connection to the PC lost")
+        state = .failed(wasConnecting ? ([unreachableMessage] + attemptFailures.map(\.summary)).joined(separator: "\n") : "Se cortó la conexión con la PC")
         onDisconnected?()
         scheduleReconnect()
     }
 
     private var unreachableMessage: String {
-        if config.hasRemoteHost { return "PC not reachable – is it running, and is Tailscale on on the iPhone?" }
+        if config.hasRemoteHost { return "No encuentro la PC. ¿Está prendida y con Tailscale activo en los dos?" }
         return onLocalNetwork
-            ? "PC not reachable – is Claude Code running with the channel?"
-            : "On the go without Tailscale the PC is not reachable – see Settings"
+            ? "No encuentro la PC. ¿Está abierta la ventana de start-glasses?"
+            : "Fuera de casa hace falta Tailscale para llegar a la PC"
     }
 
     /// Exponential backoff up to `maxReconnectDelay`, then it keeps trying at that pace –
@@ -442,17 +444,29 @@ final class ClaudeBridge: NSObject, ObservableObject {
                 return
             } catch {
                 lastError = error
-                onPhotoProgress?("Upload to \(host) failed: \(error.localizedDescription)")
+                onPhotoProgress?("No pude subir la foto, pruebo de nuevo: \(error.localizedDescription)")
             }
         }
         guard await waitUntilConnected(seconds: photoReconnectWait) else { throw lastError }
         if await sendConfirmed(message) { return }
         // The socket looks open but nothing gets through – start over with a fresh one, once
-        onPhotoProgress?("No confirmation from the PC – reconnecting")
+        onPhotoProgress?("La PC no confirmó la foto. Me reconecto")
         connectionLost()
         guard await waitUntilConnected(seconds: photoReconnectWait) else { throw lastError }
         guard await sendConfirmed(message) else { throw lastError }
     }
+
+    /// A question without a photo: waits for a dropped connection to come back and counts only once the PC
+    /// has confirmed it. The PC recognizes a repeated id, so Claude never gets the question twice.
+    func sendQuestion(_ message: Outgoing) async throws {
+        guard await waitUntilConnected(seconds: photoReconnectWait) else { throw BridgeError.notConnected }
+        if await sendConfirmed(message, wait: questionAckWait) { return }
+        connectionLost()
+        guard await waitUntilConnected(seconds: photoReconnectWait),
+              await sendConfirmed(message, wait: photoAckWait) else { throw BridgeError.notConnected }
+    }
+
+    private var questionAckWait: TimeInterval { 5 }
 
     /// Longest wait for a lost connection to come back while a photo is waiting
     private var photoReconnectWait: TimeInterval { 25 }
@@ -469,7 +483,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
     }
 
     /// Sends over the WebSocket and waits for the delivery confirmation. Never hangs, even if the socket is dead.
-    private func sendConfirmed(_ message: Outgoing) async -> Bool {
+    private func sendConfirmed(_ message: Outgoing, wait: TimeInterval? = nil) async -> Bool {
         awaitedAcks.insert(message.id)
         defer {
             awaitedAcks.remove(message.id)
@@ -483,9 +497,9 @@ final class ClaudeBridge: NSObject, ObservableObject {
                 print("[Connection] Sending the photo failed: \(error.localizedDescription)")
             }
         }
-        let deadline = Date().addingTimeInterval(photoAckWait)
+        let deadline = Date().addingTimeInterval(wait ?? photoAckWait)
         while !receivedAcks.contains(message.id), Date() < deadline {
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            try? await Task.sleep(nanoseconds: 50_000_000)
         }
         return receivedAcks.contains(message.id)
     }
@@ -618,7 +632,7 @@ extension ClaudeBridge: URLSessionWebSocketDelegate {
         Task { @MainActor [weak self] in
             guard let self, webSocketTask === self.webSocket else { return }
             if code == Self.tokenRotatedCloseCode {
-                self.authFailure = "The token was rotated on the PC – scan the QR code in the dashboard again"
+                self.authFailure = "La clave cambió en la PC. Escaneá de nuevo el código QR"
             }
             self.connectionLost()
         }
@@ -655,12 +669,12 @@ enum BridgeError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notConnected: return "Not connected to the PC"
-        case .notConfigured: return "PC address missing – scan the QR code in the dashboard"
-        case .http(401): return "Wrong token – rescan the QR code in the dashboard"
-        case .http(429): return "Too many failed attempts – wait 15 minutes"
-        case .http(503): return "Claude is currently overloaded – try again in a moment"
-        case .http(let code): return "PC responded with error \(code)"
+        case .notConnected: return "Sin conexión con la PC"
+        case .notConfigured: return "Falta la dirección de la PC. Escaneá el código QR del panel"
+        case .http(401): return "Clave incorrecta. Escaneá de nuevo el código QR"
+        case .http(429): return "Demasiados intentos fallidos. Esperá 15 minutos"
+        case .http(503): return "Claude está saturado. Probá en un momento"
+        case .http(let code): return "La PC respondió con el error \(code)"
         case .addressesFailed(let failures): return failures.map(\.summary).joined(separator: "\n")
         }
     }

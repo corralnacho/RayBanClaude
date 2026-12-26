@@ -108,34 +108,34 @@ final class PhoneActionHandler: NSObject, ObservableObject {
 
     func handle(_ action: PhoneAction) async -> ActionResult {
         guard enabledKinds.contains(action.kind) else {
-            return ActionResult(ok: false, message: "“\(action.kind.rawValue)” is switched off (phoneActions in glasses.config.json on the PC)")
+            return ActionResult(ok: false, message: "“\(action.kind.rawValue)” está desactivado (phoneActions en glasses.config.json, en la PC)")
         }
         switch action.kind {
         case .timer:
-            guard let seconds = action.durationSeconds, seconds > 0 else { return ActionResult(ok: false, message: "Duration missing") }
-            return await schedule(label: action.label ?? "Timer", fireDate: Date().addingTimeInterval(TimeInterval(seconds)),
+            guard let seconds = action.durationSeconds, seconds > 0 else { return ActionResult(ok: false, message: "Falta la duración") }
+            return await schedule(label: action.label ?? "Temporizador", fireDate: Date().addingTimeInterval(TimeInterval(seconds)),
                                   trigger: UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(seconds), repeats: false),
                                   isAlarm: false)
         case .alarm:
             guard let next = Self.nextOccurrence(of: action.time) else {
-                return ActionResult(ok: false, message: "Time not understood")
+                return ActionResult(ok: false, message: "No entendí la hora")
             }
-            return await schedule(label: action.label ?? "Alarm", fireDate: next.date,
+            return await schedule(label: action.label ?? "Alarma", fireDate: next.date,
                                   trigger: UNCalendarNotificationTrigger(dateMatching: next.components, repeats: false),
                                   isAlarm: true)
         case .cancel_timer:
             return await cancelTimers(matching: action.label)
         case .call:
-            return await prepareContactAction(action, kind: .call, verb: "Call")
+            return await prepareContactAction(action, kind: .call, verb: "Llamar a")
         case .message:
-            guard let text = action.text, !text.isEmpty else { return ActionResult(ok: false, message: "Message text missing") }
-            return await prepareContactAction(action, kind: .message(text: text), verb: "Message")
+            guard let text = action.text, !text.isEmpty else { return ActionResult(ok: false, message: "Falta el texto del mensaje") }
+            return await prepareContactAction(action, kind: .message(text: text), verb: "Escribirle a")
         case .navigate:
             guard let destination = action.destination, !destination.isEmpty else {
-                return ActionResult(ok: false, message: "Destination missing")
+                return ActionResult(ok: false, message: "Falta el destino")
             }
-            confirmation = ActionConfirmation(kind: .navigate, title: "Start route to “\(destination)”?",
-                                              options: [.init(label: "Start route", value: destination)])
+            confirmation = ActionConfirmation(kind: .navigate, title: "¿Ir a “\(destination)”?",
+                                              options: [.init(label: "Empezar", value: destination)])
             return ActionResult(ok: true, message: "Confirmation shown on the iPhone: route to \(destination)")
         case .reminder:
             guard let text = action.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
@@ -154,7 +154,7 @@ final class PhoneActionHandler: NSObject, ObservableObject {
     private func addReminder(title: String, date: String?, time: String?) async -> ActionResult {
         let granted = (try? await eventStore.requestFullAccessToReminders()) ?? false
         guard granted else {
-            return ActionResult(ok: false, message: "No access to Reminders – allow it in iOS Settings for RayBan Claude")
+            return ActionResult(ok: false, message: "Sin acceso a Recordatorios. Permitilo en los Ajustes del iPhone")
         }
         guard let list = eventStore.defaultCalendarForNewReminders() else {
             return ActionResult(ok: false, message: "No reminders list found")
@@ -202,20 +202,20 @@ final class PhoneActionHandler: NSObject, ObservableObject {
 
     private func savePhoto() async -> ActionResult {
         guard let data = await latestPhoto?() else {
-            return ActionResult(ok: false, message: "No photo available – is the camera ready?")
+            return ActionResult(ok: false, message: "No hay ninguna foto disponible")
         }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            return ActionResult(ok: false, message: "No access to Photos – allow it in iOS Settings for RayBan Claude")
+            return ActionResult(ok: false, message: "Sin acceso a Fotos. Permitilo en los Ajustes del iPhone")
         }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
-            return ActionResult(ok: true, message: "Photo saved to the photo library")
+            return ActionResult(ok: true, message: "Foto guardada en Fotos")
         } catch {
             print("[Action] Photo not saved: \(error.localizedDescription)")
-            return ActionResult(ok: false, message: "Photo could not be saved")
+            return ActionResult(ok: false, message: "No pude guardar la foto")
         }
     }
 
@@ -254,13 +254,13 @@ final class PhoneActionHandler: NSObject, ObservableObject {
         if allowed {
             let content = UNMutableNotificationContent()
             content.title = isAlarm ? "⏰ \(label)" : "⏱ \(label)"
-            content.body = isAlarm ? "It is \(Self.timeFormatter.string(from: fireDate))." : "The timer has expired."
+            content.body = isAlarm ? "Son las \(Self.timeFormatter.string(from: fireDate))." : "Terminó el temporizador."
             content.sound = .default
             content.interruptionLevel = .timeSensitive
             do {
                 try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
             } catch {
-                return ActionResult(ok: false, message: "Timer could not be set")
+                return ActionResult(ok: false, message: "No pude poner el temporizador")
             }
         } else {
             // Without notifications: only while the app is open
@@ -272,20 +272,20 @@ final class PhoneActionHandler: NSObject, ObservableObject {
         }
         timers.append(timer)
         timers.sort { $0.fireDate < $1.fireDate }
-        let when = isAlarm ? "at \(Self.timeFormatter.string(from: fireDate))" : Self.describe(duration: fireDate.timeIntervalSinceNow)
-        let note = allowed ? "" : " (notifications are off – only rings while the app is open)"
-        return ActionResult(ok: true, message: "\(isAlarm ? "Alarm" : "Timer") “\(label)” set \(when)\(note)")
+        let when = isAlarm ? "para las \(Self.timeFormatter.string(from: fireDate))" : Self.describe(duration: fireDate.timeIntervalSinceNow)
+        let note = allowed ? "" : " (sin permiso de notificaciones: suena solo con la app abierta)"
+        return ActionResult(ok: true, message: "\(isAlarm ? "Alarma" : "Temporizador") “\(label)”: \(when)\(note)")
     }
 
     func cancelTimers(matching label: String?) async -> ActionResult {
         let query = label?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         let matching = timers.filter { query.isEmpty || $0.label.lowercased().contains(query) }
-        guard !matching.isEmpty else { return ActionResult(ok: false, message: "No matching timer is running") }
+        guard !matching.isEmpty else { return ActionResult(ok: false, message: "No hay ningún temporizador así") }
         let ids = matching.map(\.id)
         center.removePendingNotificationRequests(withIdentifiers: ids)
         ids.forEach { fallbackTasks.removeValue(forKey: $0)?.cancel() }
         timers.removeAll { ids.contains($0.id) }
-        return ActionResult(ok: true, message: "\(matching.count) timer(s)/alarm(s) deleted")
+        return ActionResult(ok: true, message: "Borré \(matching.count)")
     }
 
     /// Delete a specific timer (tap on the timer in the app)
@@ -322,11 +322,11 @@ final class PhoneActionHandler: NSObject, ObservableObject {
         let total = Int(duration.rounded())
         let hours = total / 3600, minutes = (total % 3600) / 60, seconds = total % 60
         let parts = [
-            hours > 0 ? "\(hours) hr" : nil,
+            hours > 0 ? "\(hours) h" : nil,
             minutes > 0 ? "\(minutes) min" : nil,
-            hours == 0 && seconds > 0 ? "\(seconds) sec" : nil,
+            hours == 0 && seconds > 0 ? "\(seconds) s" : nil,
         ].compactMap { $0 }
-        return "for " + (parts.isEmpty ? "0 sec" : parts.joined(separator: " "))
+        return "" + (parts.isEmpty ? "0 s" : parts.joined(separator: " "))
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -343,14 +343,14 @@ final class PhoneActionHandler: NSObject, ObservableObject {
             confirmation = ActionConfirmation(kind: kind, title: "\(verb) \(number)?", options: [.init(label: number, value: number)])
             return ActionResult(ok: true, message: "Confirmation shown on the iPhone: \(verb) the given number")
         }
-        guard let name = action.contact, !name.isEmpty else { return ActionResult(ok: false, message: "Contact missing") }
+        guard let name = action.contact, !name.isEmpty else { return ActionResult(ok: false, message: "Falta el contacto") }
 
         let granted = (try? await contactStore.requestAccess(for: .contacts)) ?? false
         guard granted else {
-            return ActionResult(ok: false, message: "No access to Contacts – allow it in iOS Settings for RayBan Claude")
+            return ActionResult(ok: false, message: "Sin acceso a Contactos. Permitilo en los Ajustes del iPhone")
         }
         let options = await Self.findNumbers(for: name, in: contactStore)
-        guard !options.isEmpty else { return ActionResult(ok: false, message: "No contact “\(name)” with a phone number found") }
+        guard !options.isEmpty else { return ActionResult(ok: false, message: "No encontré a “\(name)” con un teléfono") }
 
         confirmation = ActionConfirmation(kind: kind, title: "\(verb) \(name)?", options: options)
         // Only names and number type go to Claude – no phone numbers

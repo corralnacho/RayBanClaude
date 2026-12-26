@@ -1,6 +1,7 @@
 import Foundation
 import Speech
 import AVFoundation
+import NaturalLanguage
 
 // MARK: - Audio playback
 
@@ -83,6 +84,9 @@ final class SpeechManager: NSObject, ObservableObject {
     var wakeWordEnabled = false
     /// Keep listening while Claude speaks, so “stop” or “Hey Claude” can interrupt
     var bargeInEnabled = true
+    /// Voice chosen in Settings (empty = best installed one) and speaking rate
+    var voiceIdentifier = ""
+    var voiceRate = Float(ClaudeConfig.normalVoiceRate)
     /// Words of the reply currently being spoken – the microphone may pick them up from the speakers
     private var spokenWords: Set<String> = []
 
@@ -420,9 +424,28 @@ final class SpeechManager: NSObject, ObservableObject {
     private func speakWithApple(_ text: String) {
         try? AudioSessionManager.shared.configureForVoiceChat()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.bestVoice(for: languageCode)
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.voice = voice(for: text)
+        utterance.rate = min(max(voiceRate, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
         appleSynthesizer.speak(utterance)
+    }
+
+    /// The chosen voice if it speaks the language of the text – an English answer is read by an English voice
+    private func voice(for text: String) -> AVSpeechSynthesisVoice? {
+        let language = Self.language(of: text) ?? String(languageCode.prefix(2))
+        if let chosen = AVSpeechSynthesisVoice(identifier: voiceIdentifier), chosen.language.hasPrefix(language) { return chosen }
+        if languageCode.hasPrefix(language) { return Self.bestVoice(for: languageCode) }
+        let fallback = ClaudeConfig.supportedLanguages.first { $0.code.hasPrefix(language) }?.code
+        if let fallback, let voice = Self.bestVoice(for: fallback) { return voice }
+        return Self.bestVoice(for: languageCode)
+    }
+
+    /// Two-letter language of a text, nil when it is too short or not clear enough to tell
+    private static func language(of text: String) -> String? {
+        guard text.count >= 20 else { return nil }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value > 0.85 else { return nil }
+        return String(best.key.rawValue.prefix(2))
     }
 
     /// Best installed voice for the language (Premium > Enhanced > Standard)
@@ -431,6 +454,13 @@ final class SpeechManager: NSObject, ObservableObject {
         return voices.first { $0.quality == .premium }
             ?? voices.first { $0.quality == .enhanced }
             ?? AVSpeechSynthesisVoice(language: code)
+    }
+
+    /// All installed voices that speak the language, best quality first
+    static func installedVoices(for code: String) -> [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix(String(code.prefix(2))) && !$0.voiceTraits.contains(.isNoveltyVoice) }
+            .sorted { ($0.quality.rawValue, $1.language, $1.name) > ($1.quality.rawValue, $0.language, $0.name) }
     }
 }
 
@@ -467,9 +497,9 @@ enum SpeechError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .recognizerUnavailable(let code):
-            return "Speech recognition for \(code) is not available – check the language in Settings"
+            return "El reconocimiento de voz para \(code) no está disponible. Revisá el idioma en Ajustes"
         case .inputNotReady:
-            return "Microphone not ready yet – please tap again"
+            return "El micrófono todavía no está listo. Tocá de nuevo"
         }
     }
 }

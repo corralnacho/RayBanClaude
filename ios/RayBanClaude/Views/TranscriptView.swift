@@ -56,14 +56,14 @@ struct MessageBubble: View {
             if isUser { Spacer(minLength: 60) }
             VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                 HStack(spacing: 4) {
-                    Text(isUser ? "You" : "Claude")
+                    Text(isUser ? "Vos" : "Claude")
                         .font(.hudMono(10, weight: .semibold))
                         .tracking(1.2)
                         .foregroundStyle(roleColor)
                         .textCase(.uppercase)
                     if isUser && !message.delivered {
                         Image(systemName: "clock").font(.system(size: 8)).foregroundStyle(Color.hudMuted)
-                            .accessibilityLabel("sending")
+                            .accessibilityLabel("enviando")
                     }
                 }
                 Text(message.text)

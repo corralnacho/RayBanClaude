@@ -25,7 +25,7 @@ enum WakeWord {
     static let contextualStrings = ["Hey Claude", "Oye Claude", "Claude", "Claudi"]
 
     /// Display text in the app
-    static let displayName = "“Hey Claude”, “Oye Claude” or “Claudi”"
+    static let displayName = "“Hey Claude”, “Oye Claude” o “Claudi”"
 
     static func normalize(_ word: String) -> String {
         word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US")).lowercased()
@@ -67,12 +67,15 @@ final class Chime {
         case watchOn
         /// Live watching ends: three falling tones
         case watchOff
+        /// A photo was taken: one short, high tick
+        case photo
 
         var tones: [(frequency: Double, seconds: Double)] {
             switch self {
             case .listening: return [(784, 0.09), (1175, 0.13)]
             case .watchOn: return [(523, 0.09), (659, 0.09), (784, 0.16)]
             case .watchOff: return [(784, 0.09), (659, 0.09), (523, 0.16)]
+            case .photo: return [(1568, 0.05), (2093, 0.06)]
             }
         }
     }

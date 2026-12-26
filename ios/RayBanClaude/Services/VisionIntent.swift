@@ -20,7 +20,7 @@ enum VisionIntent {
         "display", "bildschirm", "barcode", "strichcode", "photo", "picture",
         "describe", "identif", "recogni", "camera", "snap", "label", "menu", "packag", "screen",
         "cámara", "camara", "etiquet", "letrero", "cartel", "menú", "pantalla", "envase", "código", "codigo",
-        "identific", "reconoc", "descrip", "descríb",
+        "identific", "reconoc", "descrip", "descríb", "tablero", "ejercicio", "pizarr", "fotografi",
     ]
 
     /// Deictic phrases (“das hier”, “vor mir”, “this one”) – together with a question word, a request for an image
@@ -43,6 +43,18 @@ enum VisionIntent {
         "quien es este", "cuánto cuesta esto", "cuanto cuesta esto", "de qué color", "de que color", "qué modelo",
         "que modelo", "es real esto", "esto es real", "se puede comer esto", "qué tipo de", "que tipo de",
     ]
+
+    /// Word prefixes for questions about small print – the live image is too coarse for them, so a real photo is taken
+    private static let detailStems = [
+        "lee", "lea", "leé", "lee", "read", "texto", "text", "dice", "says", "escrit", "letra", "número", "numero", "precio",
+        "ejercicio", "problema", "tablero", "ajedrez", "página", "pagina", "hoja", "libro", "etiquet", "cartel", "letrero",
+        "menú", "menu", "código", "codigo", "pantalla", "pizarr", "traduc", "translat", "document", "ticket", "factura",
+    ]
+
+    static func needsDetail(_ text: String) -> Bool {
+        let words = text.lowercased().components(separatedBy: CharacterSet.letters.inverted)
+        return words.contains { word in detailStems.contains { word.hasPrefix($0) } }
+    }
 
     static func needsImage(_ text: String) -> Bool {
         let lowered = text.lowercased()

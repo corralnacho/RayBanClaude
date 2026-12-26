@@ -77,7 +77,7 @@ final class ModeManager: ObservableObject {
             modes.append(contentsOf: custom.filter { !$0.isBuiltIn })
         }
         allModes = modes
-        hiddenBuiltInModeIds = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenModesKey) ?? [])
+        hiddenBuiltInModeIds = UserDefaults.standard.stringArray(forKey: Self.hiddenModesKey).map(Set.init) ?? VisionMode.hiddenByDefault
         // "General" can never be hidden
         hiddenBuiltInModeIds.remove(VisionMode.general.id)
 

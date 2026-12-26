@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 struct SettingsView: View {
     @ObservedObject var viewModel: SessionViewModel
@@ -18,27 +19,29 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Group {
-                    connectionSection
-                    memorySection
+                    talkSection
+                    voiceSection
+                    listeningSection
                     modesSection
                     cameraSection
                     rayBanSection
-                    voiceSection
+                    memorySection
+                    connectionSection
                     aboutSection
                 }
                 .hudSection()
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Settings")
+            .navigationTitle("Ajustes")
             .hudList()
             .sheet(isPresented: $showRayBanInstructions) { RayBanInstructionsView() }
             .sheet(isPresented: $showAddCustomMode) { AddCustomModeView(modeManager: modeManager) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }.fontWeight(.semibold)
+                    Button("Listo") { dismiss() }.fontWeight(.semibold)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(viewModel.isConnected ? "Reconnect" : "Connect") {
+                    Button(viewModel.isConnected ? "Reconectar" : "Conectar") {
                         Task { await viewModel.connect() }
                         dismiss()
                     }
@@ -60,7 +63,7 @@ struct SettingsView: View {
                     .foregroundStyle(statusColor)
                     .hudGlow(statusColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(viewModel.isConnected ? "Connected" : "Not connected")
+                    Text(viewModel.isConnected ? "Conectada" : "Sin conexión")
                         .font(.hudDisplay(15))
                         .textCase(.uppercase)
                         .foregroundStyle(Color.hudInk)
@@ -71,21 +74,21 @@ struct SettingsView: View {
             .padding(.vertical, 4)
 
             Group {
-                LabeledContent("PC address") {
+                LabeledContent("Dirección de la PC") {
                     TextField("my-pc.tailnet.ts.net", text: $viewModel.config.gatewayHost)
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                 }
-                LabeledContent("Second address") {
-                    TextField("optional", text: $viewModel.config.remoteHost)
+                LabeledContent("Segunda dirección") {
+                    TextField("opcional", text: $viewModel.config.remoteHost)
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                 }
-                LabeledContent("Port") {
+                LabeledContent("Puerto") {
                     // Separate text state: the field used to jump straight back to 18790 when deleting
                     TextField("18790", text: $portText)
                         .multilineTextAlignment(.trailing)
@@ -94,8 +97,8 @@ struct SettingsView: View {
                             if let port = Int(text), (1024...65535).contains(port) { viewModel.config.gatewayPort = port }
                         }
                 }
-                LabeledContent("Token") {
-                    SecureField("from the dashboard", text: $viewModel.config.channelToken)
+                LabeledContent("Clave") {
+                    SecureField("del panel de la PC", text: $viewModel.config.channelToken)
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -106,7 +109,7 @@ struct SettingsView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Label("Test connection", systemImage: "bolt.horizontal.circle")
+                            Label("Probar conexión", systemImage: "bolt.horizontal.circle")
                             Spacer()
                             if isTesting { ProgressView() }
                         }
@@ -121,20 +124,23 @@ struct SettingsView: View {
                     }
                 }
             }
+            NavigationLink { DropLogView(viewModel: viewModel) } label: {
+                Label("Registro de cortes", systemImage: "waveform.path.ecg")
+            }
         } header: {
-            HUDLabel("Connection")
+            HUDLabel("Conexión")
         } footer: {
             Text(connectionFooter)
         }
     }
 
     private var connectionDetail: String {
-        guard viewModel.isConnected else { return "Scan the QR code or enter the details" }
-        return viewModel.isWatching ? "Live watching is on – \(viewModel.watchSettings.summary)" : "PC reachable, token valid"
+        guard viewModel.isConnected else { return "Escaneá el código QR del panel de la PC" }
+        return viewModel.isWatching ? "Vigilando: \(viewModel.watchSettings.summary)" : "La PC responde y la clave es válida"
     }
 
     private var connectionFooter: String {
-        "Double-click start-glasses.cmd on the PC and scan the QR code in the dashboard with the iPhone camera. The app talks only to Claude Code on your own PC, over Tailscale (sign in on the PC and the iPhone) – so it works at home and away, and runs on your Claude subscription. After rotate-token.cmd on the PC, scan the QR code again."
+        "Abrí start-glasses.cmd en la PC y escaneá el código QR con la cámara del iPhone. La app habla solo con Claude Code en tu PC, a través de Tailscale, así que funciona en casa y afuera."
     }
 
     // MARK: - Memory
@@ -145,15 +151,15 @@ struct SettingsView: View {
                 MemoryView(memory: viewModel.memory, enabled: $viewModel.config.memoryEnabled)
             } label: {
                 LabeledContent {
-                    Text(viewModel.config.memoryEnabled ? "\(viewModel.memory.items.count) entries" : "off")
+                    Text(viewModel.config.memoryEnabled ? "\(viewModel.memory.items.count) datos" : "apagada")
                 } label: {
-                    Label("What Claude knows about you", systemImage: "brain.head.profile")
+                    Label("Lo que Claude sabe de vos", systemImage: "brain.head.profile")
                 }
             }
         } header: {
-            HUDLabel("Memory")
+            HUDLabel("Memoria")
         } footer: {
-            Text("\"Hey Claude, remember …\" – Claude keeps it. Knowledge from your Claude chats comes in by pasting or directly through the Claude desktop app on the PC (\"Transfer what you know about me to the glasses\").")
+            Text("Decí “Hey Claude, recordá que…” y lo guarda.")
         }
     }
 
@@ -180,12 +186,12 @@ struct SettingsView: View {
             Button {
                 showAddCustomMode = true
             } label: {
-                Label("Create custom mode", systemImage: "plus.circle.fill")
+                Label("Crear un modo propio", systemImage: "plus.circle.fill")
             }
         } header: {
-            HUDLabel("Expert modes")
+            HUDLabel("Modos")
         } footer: {
-            Text("Modes give Claude expertise and an answer style. Active mode: \(modeManager.activeMode.name). Swipe left to delete custom modes.")
+            Text("Cada modo le dice a Claude cómo ayudarte. Activo: \(modeManager.activeMode.name). Deslizá a la izquierda para borrar los tuyos.")
         }
     }
 
@@ -193,25 +199,22 @@ struct SettingsView: View {
 
     private var cameraSection: some View {
         Section {
-            Picker("Camera", selection: $viewModel.activeFrameSource) {
+            Picker("Cámara", selection: $viewModel.activeFrameSource) {
                 ForEach(FrameSourceType.allCases) { Label($0.rawValue, systemImage: $0.icon).tag($0) }
             }
             .pickerStyle(.segmented)
 
-            LabeledContent("Status", value: viewModel.frameSourceStatus.label)
+            LabeledContent("Estado", value: viewModel.frameSourceStatus.label)
 
+            Toggle("Cámara rápida", isOn: $viewModel.config.fastCamera)
             VStack(alignment: .leading) {
-                LabeledContent("Send image to Claude every", value: String(format: "%.1f s", viewModel.config.videoFrameInterval))
-                Slider(value: $viewModel.config.videoFrameInterval, in: 0.5...5.0, step: 0.5)
-            }
-            VStack(alignment: .leading) {
-                LabeledContent("JPEG quality", value: "\(Int(viewModel.config.videoJPEGQuality * 100)) %")
+                LabeledContent("Calidad de imagen", value: "\(Int(viewModel.config.videoJPEGQuality * 100)) %")
                 Slider(value: $viewModel.config.videoJPEGQuality, in: 0.3...1.0, step: 0.05)
             }
         } header: {
-            HUDLabel("Camera")
+            HUDLabel("Cámara")
         } footer: {
-            Text("With every question the current image goes to Claude. Higher quality helps with reading text but uses more data.")
+            Text("La cámara rápida deja la cámara de los lentes prendida 45 segundos después de cada foto, para que la siguiente salga al instante. Gasta más batería. Mientras está prendida, se ve la luz de los lentes.")
         }
     }
 
@@ -232,41 +235,40 @@ struct SettingsView: View {
                     Label("\(battery) %", systemImage: batteryIcon(battery)).font(.caption)
                 }
             }
-            LabeledContent("Registration", value: rayBanManager.registrationLabel)
-            LabeledContent("Microphone & voice", value: AudioSessionManager.shared.currentRouteLabel)
+            LabeledContent("Vinculación", value: rayBanManager.registrationLabel)
+            LabeledContent("Micrófono y voz", value: AudioSessionManager.shared.currentRouteLabel)
             if let open = rayBanManager.hingesOpen {
-                LabeledContent("Temples", value: open ? "open" : "closed")
+                LabeledContent("Patillas", value: open ? "abiertas" : "cerradas")
             }
             if let hint = rayBanManager.updateHint {
                 Label(hint, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(Color.hudWarn)
             }
-            Toggle("Gestures (experimental)", isOn: $viewModel.config.glassesGestures)
             if viewModel.config.glassesGestures, rayBanManager.isRegistered {
-                LabeledContent("Gestures", value: rayBanManager.gesturesActive ? "active" : "not active")
+                LabeledContent("Botón para hablar", value: rayBanManager.gesturesActive ? "activo" : "sin respuesta")
                 if let hint = rayBanManager.gestureHint {
                     Label(hint, systemImage: "hand.tap").font(.caption).foregroundStyle(Color.hudWarn)
                 }
             }
             if rayBanManager.isRegistered {
-                Button("Unregister glasses", role: .destructive) {
+                Button("Desvincular lentes", role: .destructive) {
                     Task { await rayBanManager.unregister() }
                 }
             } else {
                 Button {
                     Task { await viewModel.connectGlasses() }
                 } label: {
-                    Label("Connect glasses via Meta AI", systemImage: "link.circle.fill")
+                    Label("Vincular lentes con Meta AI", systemImage: "link.circle.fill")
                 }
             }
             Button {
                 showRayBanInstructions = true
             } label: {
-                Label("Ray-Ban Meta Gen 2 guide", systemImage: "book.closed.fill")
+                Label("Guía de los lentes", systemImage: "book.closed.fill")
             }
         } header: {
             HUDLabel("Ray-Ban Meta")
         } footer: {
-            Text("Register once: the Meta AI app opens for confirmation. After that the glasses always take priority – camera, microphone and speakers of the Ray-Ban Meta first, the iPhone only as a fallback. The glasses' camera only turns on for a photo when you ask something that needs an image. Gestures (experimental, off by default, not yet tested on real glasses): double-tap the touchpad – Claude listens immediately; short press of the capture button – Claude describes what you see. For this the connection to the glasses stays open.")
+            Text("Se vinculan una sola vez, desde Meta AI. Después la app usa la cámara, el micrófono y los parlantes de los lentes, y el iPhone solo si los lentes no responden.")
         }
     }
 
@@ -280,29 +282,85 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Language
+    // MARK: - How to talk to Claude
+
+    private var talksByButton: Binding<Bool> {
+        Binding(
+            get: { !viewModel.config.wakeWordEnabled },
+            set: { byButton in
+                var updated = viewModel.config
+                updated.wakeWordEnabled = !byButton
+                updated.glassesGestures = byButton
+                viewModel.config = updated
+            }
+        )
+    }
+
+    private var talkSection: some View {
+        Section {
+            Picker("Cómo hablarle", selection: talksByButton) {
+                Text("Hey Claude").tag(false)
+                Text("Botón").tag(true)
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            HUDLabel("Cómo hablarle")
+        } footer: {
+            Text(viewModel.config.wakeWordEnabled
+                 ? "Decí “Hey Claude”, “Oye Claude” o “Claudi”, también con el iPhone bloqueado. Para oírte, el micrófono queda prendido y iOS muestra el ícono naranja."
+                 : "Mantené apretado el botón de fotos de los lentes y hablá. Un toque corto: Claude te dice qué ves. El micrófono se prende solo en ese momento. Dejá la app abierta en pantalla: con el iPhone bloqueado no funciona.")
+        }
+    }
+
+    // MARK: - Voice
 
     private var voiceSection: some View {
         Section {
-            Picker("Language", selection: $viewModel.config.speechLanguage) {
+            NavigationLink { VoicePickerView(viewModel: viewModel) } label: {
+                LabeledContent("Voz", value: chosenVoiceName)
+            }
+            VStack(alignment: .leading) {
+                LabeledContent("Velocidad", value: "\(Int((viewModel.config.voiceRate / ClaudeConfig.normalVoiceRate * 100).rounded())) %")
+                Slider(value: $viewModel.config.voiceRate, in: ClaudeConfig.voiceRates, step: 0.02)
+            }
+            Button { viewModel.previewVoice() } label: { Label("Escuchar cómo suena", systemImage: "play.circle") }
+        } header: {
+            HUDLabel("Voz de los lentes")
+        } footer: {
+            Text("También podés decir “más despacio”, “más rápido” o “repetí”.")
+        }
+    }
+
+    private var chosenVoiceName: String {
+        AVSpeechSynthesisVoice(identifier: viewModel.config.voiceIdentifier)?.name ?? "Automática"
+    }
+
+    // MARK: - Listening
+
+    private var listeningSection: some View {
+        Section {
+            Picker("Idioma", selection: $viewModel.config.speechLanguage) {
                 ForEach(ClaudeConfig.supportedLanguages, id: \.code) { Text($0.name).tag($0.code) }
             }
             VStack(alignment: .leading) {
-                LabeledContent("Send after speech pause", value: String(format: "%.1f s", viewModel.config.speechPauseThreshold))
-                Slider(value: $viewModel.config.speechPauseThreshold, in: 0.5...3.0, step: 0.25)
+                LabeledContent("Enviar después de una pausa de", value: String(format: "%.1f s", viewModel.config.speechPauseThreshold))
+                Slider(value: $viewModel.config.speechPauseThreshold, in: 0.5...3.0, step: 0.1)
             }
-            Toggle("Wake word \"Hey Claude\" / \"Claudi\"", isOn: $viewModel.config.wakeWordEnabled)
-            Toggle("Keep listening briefly after the answer", isOn: $viewModel.config.autoListen)
-            Toggle("Keep listening when the iPhone is locked", isOn: $viewModel.config.listenWhenLocked)
-            Toggle("Keep display on while the app is open", isOn: $viewModel.config.keepScreenOn)
-
+            Toggle("Seguir escuchando después de responder", isOn: $viewModel.config.autoListen)
+            if viewModel.config.autoListen {
+                VStack(alignment: .leading) {
+                    LabeledContent("Durante", value: String(format: "%.0f s", viewModel.config.followUpSeconds))
+                    Slider(value: $viewModel.config.followUpSeconds, in: 1...10, step: 1)
+                }
+            }
+            if viewModel.config.wakeWordEnabled {
+                Toggle("Escuchar con el iPhone bloqueado", isOn: $viewModel.config.listenWhenLocked)
+                Toggle("Mantener la pantalla prendida", isOn: $viewModel.config.keepScreenOn)
+            }
         } header: {
-            HUDLabel("Language & Voice")
+            HUDLabel("Cómo te escucha")
         } footer: {
-            Text((viewModel.config.wakeWordEnabled
-                  ? "With the wake word the app listens hands-free – like Meta AI, even with the iPhone locked in your pocket (the orange microphone dot then appears at the top right). Say \"Hey Claude\" or \"Claudi\" and then your question. Recognition runs only on the iPhone. "
-                  : "")
-                 + "Speech recognition and the voice are Apple's built-in ones and run on the iPhone. Say \"stop\" to interrupt an answer, \"start watching for …\" and \"stop watching\" for live watching. Tip: under iOS Settings → Accessibility → Spoken Content → Voices, download a \"Premium\" voice – it sounds much more natural.")
+            Text("Si te corta antes de terminar, subí la pausa. Decí “basta” para interrumpirlo, “vigilá…” o “avisame cuando…” para que mire por vos, y “dejá de vigilar” para cortar.")
         }
     }
 
@@ -310,14 +368,15 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–") (build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"))")
+            LabeledContent("Versión", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–") (build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"))")
+            LabeledContent("Renovar antes del", value: AppExpiry.label)
             if let url = URL(string: "https://github.com/asphxyx/RayBanClaude") {
-                Link(destination: url) { Label("Project on GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
+                Link(destination: url) { Label("Proyecto original en GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
             }
         } header: {
-            HUDLabel("About RayBan Claude")
+            HUDLabel("Acerca de")
         } footer: {
-            Text("Open source (MIT), fork of visionclaude. Unofficial project – not affiliated with Meta, Ray-Ban/EssilorLuxottica or Anthropic.")
+            Text("Código abierto (MIT), basado en visionclaude y RayBanClaude. Proyecto no oficial, sin relación con Meta, Ray-Ban/EssilorLuxottica ni Anthropic.")
         }
     }
 
@@ -328,8 +387,8 @@ struct SettingsView: View {
             do {
                 let check = try await viewModel.bridge.checkAuthorized()
                 // A first address that failed is still worth knowing about, even though the second one works
-                let skipped = check.failures.map { "Did not answer – \($0.summary)" }
-                testResult = (true, (["OK – \(check.host) answered, token valid"] + skipped).joined(separator: "\n"))
+                let skipped = check.failures.map { "No respondió: \($0.summary)" }
+                testResult = (true, (["OK: \(check.host) respondió y la clave es válida"] + skipped).joined(separator: "\n"))
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             } catch {
                 testResult = (false, error.localizedDescription)
@@ -337,6 +396,99 @@ struct SettingsView: View {
             }
             isTesting = false
         }
+    }
+}
+
+// MARK: - Voice picker
+
+struct VoicePickerView: View {
+    @ObservedObject var viewModel: SessionViewModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var voices: [AVSpeechSynthesisVoice] = []
+
+    var body: some View {
+        List {
+            Group {
+                Section {
+                    row(title: "Automática", detail: "La mejor que haya para tu idioma", identifier: "")
+                    ForEach(voices, id: \.identifier) { voice in
+                        row(title: voice.name, detail: detail(of: voice), identifier: voice.identifier)
+                    }
+                } footer: {
+                    Text("Tocá una voz para elegirla y escucharla. Para tener más, bajalas en Ajustes del iPhone → Accesibilidad → Lectura y voz → Voces → Español, y volvé acá. Las voces de Siri no están disponibles para otras apps.")
+                }
+            }
+            .hudSection()
+        }
+        .hudList()
+        .navigationTitle("Voz")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear(perform: reload)
+        .onChange(of: scenePhase) { _, phase in if phase == .active { reload() } }
+    }
+
+    private func reload() {
+        voices = SpeechManager.installedVoices(for: viewModel.config.speechLanguage)
+    }
+
+    private func row(title: String, detail: String, identifier: String) -> some View {
+        Button {
+            viewModel.config.voiceIdentifier = identifier
+            viewModel.previewVoice()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(Color.hudInk)
+                    Text(detail).font(.caption).foregroundStyle(Color.hudMuted)
+                }
+                Spacer()
+                if viewModel.config.voiceIdentifier == identifier {
+                    Image(systemName: "checkmark").foregroundStyle(Color.hudCyan)
+                }
+            }
+        }
+    }
+
+    private func detail(of voice: AVSpeechSynthesisVoice) -> String {
+        let region = Locale(identifier: voice.language).region?.identifier ?? ""
+        let country = Locale(identifier: "es").localizedString(forRegionCode: region) ?? voice.language
+        let quality: String
+        switch voice.quality {
+        case .premium: quality = "Premium"
+        case .enhanced: quality = "Mejorada"
+        default: quality = "Básica"
+        }
+        return "\(country) · \(quality)"
+    }
+}
+
+// MARK: - Connection drops
+
+struct DropLogView: View {
+    @ObservedObject var viewModel: SessionViewModel
+
+    var body: some View {
+        List {
+            Group {
+                Section {
+                    if viewModel.dropLog.isEmpty {
+                        Text("Sin cortes registrados").foregroundStyle(Color.hudMuted)
+                    }
+                    ForEach(Array(viewModel.dropLog.enumerated().reversed()), id: \.offset) { _, line in
+                        Text(line).font(.caption)
+                    }
+                } footer: {
+                    Text("Los cortes cortos se arreglan solos. Si hay muchos, mandale una captura a Claude.")
+                }
+                if !viewModel.dropLog.isEmpty {
+                    Section { Button("Borrar registro", role: .destructive) { viewModel.clearDropLog() } }
+                }
+            }
+            .hudSection()
+        }
+        .hudList()
+        .navigationTitle("Registro de cortes")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -367,10 +519,10 @@ struct AddCustomModeView: View {
         NavigationStack {
             Form {
                 Group {
-                    Section(hud: "Name") {
-                        TextField("e.g. Chef, Gardener, Tutor", text: $name)
+                    Section(hud: "Nombre") {
+                        TextField("Por ejemplo: Cocina, Jardín, Guitarra", text: $name)
                     }
-                    Section(hud: "Icon") {
+                    Section(hud: "Ícono") {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
                             ForEach(iconOptions, id: \.self) { icon in
                                 let isSelected = selectedIcon == icon
@@ -405,25 +557,25 @@ struct AddCustomModeView: View {
                             .frame(minHeight: 110)
                             .scrollContentBackground(.hidden)
                     } header: {
-                        HUDLabel("Instructions for Claude")
+                        HUDLabel("Instrucciones para Claude")
                     } footer: {
-                        Text("Describe the field of expertise and answer style, e.g. \"You are a chef. Identify ingredients and suggest quick dishes.\"")
+                        Text("Contale en qué te ayuda y cómo responder. Por ejemplo: “Sos cocinero. Reconocé los ingredientes y proponé platos rápidos.”")
                     }
                     Section {
-                        TextField("What is this?, How do I cook this?", text: $quickActionsText)
+                        TextField("¿Qué es esto?, ¿Cómo lo cocino?", text: $quickActionsText)
                     } header: {
-                        HUDLabel("Quick commands (comma-separated)")
+                        HUDLabel("Preguntas rápidas, separadas por comas")
                     }
                 }
                 .hudSection()
             }
             .hudList()
-            .navigationTitle("New mode")
+            .navigationTitle("Modo nuevo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) { Button("Cancelar") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Save") { save() }
+                    Button("Guardar") { save() }
                         .fontWeight(.semibold)
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
                                   || systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -457,44 +609,44 @@ struct RayBanInstructionsView: View {
         NavigationStack {
             List {
                 Group {
-                    Section(hud: "Requirements") {
-                        Text("Ray-Ban Meta (Gen 2 or Gen 1), Oakley Meta or Meta Ray-Ban Display")
-                        Text("Meta AI app (version 290 or later) – glasses paired there")
-                        Text("Current glasses firmware (V128 or later) – the Meta AI app prompts for updates")
-                        linkRow("Get the Meta AI app", "https://apps.apple.com/app/meta-ai/id1662457680")
+                    Section(hud: "Qué necesitás") {
+                        Text("Ray-Ban Meta (Gen 1 o Gen 2), Oakley Meta o Meta Ray-Ban Display")
+                        Text("La app Meta AI actualizada, con los lentes conectados")
+                        Text("Los lentes actualizados desde Meta AI")
+                        linkRow("Descargar Meta AI", "https://apps.apple.com/app/meta-ai/id1662457680")
                     }
-                    Section(hud: "1 · Turn on developer mode") {
-                        step(1, "Meta AI app → Settings → App Info → tap \"App version\" 5 times → switch Developer Mode on")
-                        step(2, "Restart the glasses: hold the button for 15 seconds, then press briefly")
-                        Text("Developer mode can switch itself off after firmware updates – if so, turn it on again.")
+                    Section(hud: "1 · Prendé Developer Mode") {
+                        step(1, "Meta AI → Settings → App Info → tocá 5 veces la versión → prendé Developer Mode")
+                        step(2, "Apagá los lentes, esperá 5 segundos y prendelos")
+                        Text("Puede apagarse solo después de una actualización de los lentes.")
                             .font(.caption).foregroundStyle(Color.hudMuted)
                     }
-                    Section(hud: "2 · Connect in RayBan Claude") {
-                        step(3, "Settings → \"Connect glasses via Meta AI\"")
-                        step(4, "In the Meta AI app tap \"Allow\" – you will land back here")
-                        step(5, "Switch to \"Glasses\" at the bottom right and confirm the camera permission")
+                    Section(hud: "2 · Vinculalos acá") {
+                        step(3, "Ajustes → “Vincular lentes con Meta AI”")
+                        step(4, "Aceptá en Meta AI y volvé a esta app")
+                        step(5, "Abajo a la derecha elegí “Lentes” y aceptá el permiso de cámara")
                     }
-                    Section(hud: "Tips for Gen 2") {
-                        Text("Unfold the temples – the stream stops when they are closed (it restarts automatically when you open them).")
-                        Text("One tap on the touchpad pauses the connection, another resumes it.")
-                        Text("With gestures turned on (Settings → Ray-Ban Meta): double-tap the touchpad – Claude listens immediately, no \"Hey Claude\" needed. Short press of the capture button – photo, and Claude tells you what you see.")
-                        Text("While gestures are on, tap-and-hold ends the connection (the app reconnects after a few seconds), and swiping on the temple may not change the volume – adjust it on the iPhone or turn the gestures off.")
-                        Text("Claude can take a sharp photo with the glasses on its own, e.g. to read text.")
-                        Text("Below 10 % battery the glasses refuse the camera stream.")
+                    Section(hud: "Consejos") {
+                        Text("Dejá las patillas abiertas: si las cerrás, la cámara se corta.")
+                        Text("Mientras la cámara está prendida, un toque en la patilla la pausa y otro la reanuda.")
+                        Text("Con “Botón de los lentes”: mantené apretado el botón de fotos para hablar, o apretalo corto para que Claude te diga qué ves.")
+                        Text("Mantener apretada la patilla corta la conexión con la app. Vuelve sola en unos segundos.")
+                        Text("Para leer texto o un tablero, acercate y buscá buena luz.")
+                        Text("Con menos de 10 % de batería, los lentes no prenden la cámara.")
                     }
-                    Section(hud: "Problems?") {
-                        Text("No glasses found: switched on, temples open, connected in the Meta AI app?")
-                        Text("\"Device not available\": switch the glasses off and on, then connect again.")
-                        linkRow("Meta Wearables docs", "https://wearables.developer.meta.com/docs/develop/")
+                    Section(hud: "¿Problemas?") {
+                        Text("No los encuentra: fijate que estén prendidos, abiertos y conectados en Meta AI.")
+                        Text("“Device not available”: apagá y prendé los lentes, y volvé a conectarlos.")
+                        linkRow("Documentación de Meta", "https://wearables.developer.meta.com/docs/develop/")
                     }
                 }
                 .hudSection()
             }
             .hudList()
-            .navigationTitle("Set up Ray-Ban Meta")
+            .navigationTitle("Guía de los lentes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.fontWeight(.semibold) }
+                ToolbarItem(placement: .topBarTrailing) { Button("Listo") { dismiss() }.fontWeight(.semibold) }
             }
         }
     }
