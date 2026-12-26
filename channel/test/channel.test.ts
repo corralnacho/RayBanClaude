@@ -153,7 +153,7 @@ describe('MCP side', () => {
     expect(caps.experimental?.['claude/channel']).toEqual({})
     expect(caps.experimental?.['claude/channel/permission']).toEqual({})
     const tools = (await rpc('tools/list')).tools as { name: string }[]
-    expect(tools.map(t => t.name).sort()).toEqual(['confirm_action', 'edit_message', 'forget', 'phone_action', 'remember', 'reply', 'request_photo', 'save_that', 'set_watching', 'watch_pass'])
+    expect(tools.map(t => t.name).sort()).toEqual(['confirm_action', 'edit_message', 'forget', 'phone_action', 'remember', 'reply', 'request_photo', 'save_that', 'set_watching', 'watch_pass', 'weather'])
   })
 })
 
