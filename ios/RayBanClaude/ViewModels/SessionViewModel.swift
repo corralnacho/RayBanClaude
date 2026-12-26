@@ -75,6 +75,7 @@ final class SessionViewModel: ObservableObject {
     let cameraManager = CameraManager()
     let rayBanManager = RayBanManager()
     let phoneActions = PhoneActionHandler()
+    let chess = ChessCoach()
     /// What Claude remembers about you – in demo mode only in memory
     let memory = MemoryStore(persistent: !DemoMode.isActive)
 
@@ -92,6 +93,10 @@ final class SessionViewModel: ObservableObject {
     private static let maxDropLog = 30
     /// Live mode switches itself off after this time (battery, heat)
     private static let liveLimit: TimeInterval = 600
+    /// WhatsApp has the glasses: the app keeps its hands off microphone and camera until it is opened again
+    private var isInVideoCall = false
+    /// iOS may first ask "Open WhatsApp?" – the call only counts as over after the app was really left
+    private var leftForVideoCall = false
     /// Claude's last answer, for "repetí"
     private var lastAnswer = ""
     /// After a voice sample the app does not listen for a follow-up
@@ -126,6 +131,7 @@ final class SessionViewModel: ObservableObject {
         setupBridgeCallbacks()
         setupSpeechCallbacks()
         setupPhoneActions()
+        setupChess()
         memory.onChange = { [weak self] in self?.syncMemory() }
         if DemoMode.isActive {
             loadDemo()
@@ -159,6 +165,7 @@ final class SessionViewModel: ObservableObject {
         phoneActions.showDemo(timerLabel: "Pasta", seconds: 9 * 60 + 41, confirmation: confirmation)
         memory.loadDemo(["Daughter is named Mia, birthday on May 3", "Drinks espresso without sugar", "Works as a heating engineer"])
         state = .standby
+        if DemoMode.showChess { chess.showDemo() }
     }
 
     // MARK: - Setup
@@ -181,7 +188,7 @@ final class SessionViewModel: ObservableObject {
     private func setupBindings() {
         // Pass mode and action changes on to the UI. The glasses are deliberately
         // NOT passed on – otherwise every video frame would recompute the whole UI.
-        [modeManager.objectWillChange, phoneActions.objectWillChange, memory.objectWillChange].forEach { publisher in
+        [modeManager.objectWillChange, phoneActions.objectWillChange, memory.objectWillChange, chess.objectWillChange].forEach { publisher in
             publisher.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         }
 
@@ -252,6 +259,11 @@ final class SessionViewModel: ObservableObject {
                 self?.speechManager.stopSpeaking()
                 if self?.isConnected == true { self?.state = .idle }
             }
+            .store(in: &cancellables)
+
+        // "Hablar con Claude" from the Shortcuts app, the action button …
+        NotificationCenter.default.publisher(for: TalkRequest.name)
+            .sink { [weak self] _ in self?.listenNow() }
             .store(in: &cancellables)
 
         // After a call or similar, listen for the wake word again
@@ -359,6 +371,7 @@ final class SessionViewModel: ObservableObject {
             if !self.activeSource.isRunning { self.startActiveFrameSource() }
             // After a short drop the user may be in the middle of a sentence – don't cut it off
             if self.speechManager.listenMode == nil || self.state == .disconnected { self.goIdle() }
+            if TalkRequest.isOpen { self.listenNow() }
         }
         bridge.onMemory = { [weak self] op, items in self?.applyMemoryFromPC(op: op, items: items) }
         bridge.onReply = { [weak self] reply in self?.handleReply(reply) }
@@ -387,6 +400,7 @@ final class SessionViewModel: ObservableObject {
             self?.finishProcessing()
         }
         bridge.onWatch = { [weak self] update in self?.applyWatch(update) }
+        bridge.onChess = { [weak self] event in self?.handleChess(event) }
     }
 
     private func setupSpeechCallbacks() {
@@ -456,13 +470,14 @@ final class SessionViewModel: ObservableObject {
     /// Resting state without active recording: with wake word "Say Hey Claude", otherwise "Ready"
     private var restingState: SessionState {
         guard canTalk else { return .disconnected }
-        return config.wakeWordEnabled ? .standby : .idle
+        return config.wakeWordEnabled && !chess.isRunning && !isInVideoCall ? .standby : .idle
     }
 
     /// Back to the resting state – with the wake word, the app listens for "Hey Claude" again.
     func goIdle() {
         guard !speechManager.isSpeaking else { return }
-        if canTalk && config.wakeWordEnabled {
+        // While a chess game is followed or WhatsApp has the glasses, the microphone stays off
+        if canTalk && config.wakeWordEnabled && !chess.isRunning && !isInVideoCall {
             speechManager.enterStandby()
         } else {
             speechManager.releaseMicrophone() // without the wake word nobody needs the microphone
@@ -477,6 +492,7 @@ final class SessionViewModel: ObservableObject {
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .background:
+            leftForVideoCall = isInVideoCall
             // Without the wake word nothing keeps the app awake in the background, so the glasses are released cleanly
             if !config.listenWhenLocked || !config.wakeWordEnabled {
                 setLive(false)
@@ -486,6 +502,11 @@ final class SessionViewModel: ObservableObject {
                 if state == .standby || state == .listening { state = .idle }
             }
         case .active:
+            if leftForVideoCall {
+                leftForVideoCall = false
+                isInVideoCall = false
+            }
+            guard !isInVideoCall else { return }
             Task { await phoneActions.refreshTimers() }
             // If the glasses were released before suspending, the gestures come back now
             if activeFrameSource == .rayBan, canTalk { rayBanManager.restoreGestureSession() }
@@ -509,6 +530,7 @@ final class SessionViewModel: ObservableObject {
     func disconnect() {
         if isWatching { endWatching(reason: "sin conexión") }
         setLive(false)
+        stopChess(withReview: false)
         speechManager.releaseMicrophone()
         speechManager.stopSpeaking()
         cameraManager.stop()
@@ -522,6 +544,10 @@ final class SessionViewModel: ObservableObject {
     func handleIncomingURL(_ url: URL) {
         if let pairing = PairingRequest(url: url) {
             pendingPairing = pairing
+            return
+        }
+        if url.host == Self.talkURLHost {
+            TalkRequest.make()
             return
         }
         guard URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
@@ -630,6 +656,19 @@ final class SessionViewModel: ObservableObject {
             errorMessage = error.localizedDescription
             goIdle()
         }
+    }
+
+    /// raybanclaude://talk does the same as the shortcut
+    private static let talkURLHost = "talk"
+
+    /// The shortcut opened the app to talk: listen right away, or as soon as the PC is connected
+    private func listenNow() {
+        guard canTalk, !DemoMode.isActive else { return }
+        TalkRequest.done()
+        isInVideoCall = false
+        speechManager.stopSpeaking()
+        Chime.shared.play()
+        startListening(noSpeechTimeout: gestureListenTimeout)
     }
 
     func interruptSpeaking() {
@@ -816,6 +855,95 @@ final class SessionViewModel: ObservableObject {
                 }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
+        }
+    }
+
+    // MARK: - Automatic chess
+
+    private func setupChess() {
+        // Only the glasses: a picture from the iPhone in a pocket or on the table would not show the board.
+        // No shutter sound either – it would come before every move.
+        chess.takePicture = { [weak self] in
+            guard let photo = await self?.captureWithLimit() else { return nil }
+            return PhotoScaler.shrink(photo)
+        }
+        chess.sendPicture = { [weak self] id, picture in
+            guard let self else { return }
+            try await self.bridge.sendPhoto(.init(id: id, text: "", source: self.activeFrameSource, mode: self.modeManager.activeMode,
+                                                  image: picture, isChess: true))
+        }
+        chess.sendStart = { [weak self] side in try await self?.bridge.sendChessStart(side: side.rawValue) }
+        chess.sendStop = { [weak self] review in try await self?.bridge.sendChessStop(review: review) }
+        chess.say = { [weak self] text in self?.sayChess(text) }
+        chess.isBusy = { [weak self] in
+            guard let self else { return false }
+            return self.speechManager.isSpeaking || self.speechManager.listenMode == .command || self.isProcessing || self.awaitsConfirmation
+        }
+    }
+
+    func startChess(as side: ChessCoach.Side) {
+        guard isConnected else {
+            notice = "Sin conexión con la PC"
+            return
+        }
+        if isWatching { Task { await requestWatchingStop() } }
+        setLive(false)
+        speechManager.stopSpeaking()
+        chess.start(as: side)
+        AudioSessionManager.shared.setSpeaker(config.chessOnSpeaker)
+        goIdle() // releases the microphone
+    }
+
+    func stopChess(withReview: Bool) {
+        guard chess.isRunning else { return }
+        chess.stop(withReview: withReview)
+        endChess()
+    }
+
+    private func handleChess(_ event: ChessCoach.Event) {
+        let wasRunning = chess.isRunning
+        chess.handle(event)
+        if let text = event.text ?? event.say, event.say != nil {
+            transcript.append(TranscriptMessage(role: .system, text: "♟ \(text)"))
+        }
+        if wasRunning, !chess.isRunning { endChess() }
+    }
+
+    /// The last words may still be playing: microphone and speaker go back to normal after them
+    private func endChess() {
+        Task { [weak self] in
+            while self?.speechManager.isSpeaking == true { try? await Task.sleep(nanoseconds: 300_000_000) }
+            guard let self, !self.chess.isRunning else { return }
+            AudioSessionManager.shared.setSpeaker(false)
+            if self.state != .disconnected, self.speechManager.listenMode == nil { self.goIdle() }
+        }
+    }
+
+    /// Only the move, nothing else – and the microphone stays off
+    private func sayChess(_ text: String) {
+        rayBanManager.finishCapture() // the glasses stay silent while their camera runs
+        speechManager.bargeInEnabled = false
+        speechManager.speak(text, detectsLanguage: false)
+        speechManager.bargeInEnabled = config.wakeWordEnabled
+    }
+
+    // MARK: - Video call
+
+    /// Lets go of the glasses and opens the WhatsApp chat; the user starts the call there
+    func openVideoCall() async {
+        stopChess(withReview: false)
+        setLive(false)
+        speechManager.stopSpeaking()
+        isInVideoCall = true
+        speechManager.releaseMicrophone()
+        if state != .disconnected { state = .idle }
+        rayBanManager.releaseCamera()
+        AudioSessionManager.shared.deactivate()
+        guard await VideoCall.openChat(with: config.videoCallNumber) else {
+            isInVideoCall = false
+            notice = "No pude abrir WhatsApp. Revisá el número"
+            goIdle()
+            return
         }
     }
 

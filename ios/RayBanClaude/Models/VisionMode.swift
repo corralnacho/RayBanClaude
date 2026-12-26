@@ -14,8 +14,6 @@ struct VisionMode: Identifiable, Codable, Equatable {
 
     /// Every question in this mode is about what is in front of the user
     var alwaysTakesPhoto: Bool { id == Self.chess.id }
-    /// Modes that look at paper or a board: the camera wakes up as soon as the user starts to speak, and photos are sharp
-    var isCloseUp: Bool { [Self.study.id, Self.chess.id, Self.documentReader.id].contains(id) }
 
     var swiftColor: Color { Color(hex: color) ?? .anthropicOrange }
 
@@ -61,8 +59,8 @@ struct VisionMode: Identifiable, Codable, Equatable {
         name: "Ajedrez",
         icon: "checkerboard.rectangle",
         color: "#A855F7",
-        systemPrompt: "Sos un entrenador de ajedrez para problemas y partidas de práctica. Hablás en español rioplatense y en frases cortas. Mirá el tablero casilla por casilla: fijate de qué lado está cada color y si hay letras y números en los bordes. Antes de sugerir nada, decí en una frase la posición de los reyes y las piezas clave, para que te corrijan si leíste mal; si una pieza no se distingue, preguntá. Si no sabés a quién le toca, preguntalo. Revisá que la jugada sea legal y qué puede contestar el rival antes de decirla. Decí las jugadas en palabras, por ejemplo: caballo a efe tres, y la idea en una frase. Si piden una pista, no digas la jugada. No tenés un motor de ajedrez: si no estás seguro, decilo. No ayudes a jugar contra una persona que no sabe que se usa ayuda, ni en torneos o partidas por puntos.",
-        quickActions: ["¿Cuál es la mejor jugada?", "Dame una pista", "¿Qué amenaza el rival?", "Leé la posición"],
+        systemPrompt: "Sos un entrenador de ajedrez. Hablás en español rioplatense. Cuando pregunten qué jugar, leé el tablero de la foto, llamá a chess_best_move y respondé solo con la frase que devuelve: qué pieza, de dónde y a dónde. Sin explicaciones, sin describir la posición y sin preguntar nada. El color que está abajo es el suyo y le toca a él, salvo que diga otra cosa. Explicá la idea, las amenazas o una pista solamente cuando lo pidan. Si el tablero no se ve bien, decí solo: No veo bien el tablero. No ayudes en torneos ni en partidas por puntos.",
+        quickActions: ["¿Cuál es la mejor jugada?", "Dame una pista", "¿Qué amenaza el rival?", "Explicame la jugada"],
         isBuiltIn: true
     )
 

@@ -57,6 +57,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
     var onMemory: ((_ op: String, _ items: [String]) -> Void)?
     var onServerError: ((String) -> Void)?
     var onWatch: ((WatchUpdate) -> Void)?
+    /// News about the chess game the PC is following
+    var onChess: ((ChessCoach.Event) -> Void)?
     /// The word that lets a risky action through, as the PC expects it
     private(set) var confirmWord = ConfirmWord.fallback
     /// Phone actions the PC has switched on ("phoneActions" in glasses.config.json)
@@ -252,6 +254,16 @@ final class ClaudeBridge: NSObject, ObservableObject {
             }
         case "watch":
             reportWatch(json)
+        case "chess":
+            guard let name = json["event"] as? String else { return }
+            onChess?(ChessCoach.Event(
+                name: name,
+                frame: json["frame"] as? String,
+                say: json["say"] as? String,
+                text: json["text"] as? String,
+                rows: json["rows"] as? [String],
+                isYourTurn: json["your_turn"] as? Bool
+            ))
         case "ack":
             if let id = json["id"] as? String {
                 if awaitedAcks.contains(id) { receivedAcks.insert(id) }
@@ -397,6 +409,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
         var inReplyTo: String?
         /// A live-watching frame (no words from the user)
         var isWatch = false
+        /// A picture for the chess game (no words from the user)
+        var isChess = false
     }
 
     /// Sends over the WebSocket; large images via HTTP upload (avoids Base64 bloat).
@@ -425,6 +439,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
         if let image = message.image { payload["image"] = image.base64EncodedString() }
         if let reply = message.inReplyTo { payload["in_reply_to"] = reply }
         if message.isWatch { payload["watch"] = true }
+        if message.isChess { payload["chess"] = true }
         return payload
     }
 
@@ -515,6 +530,15 @@ final class ClaudeBridge: NSObject, ObservableObject {
         try await sendJSON(["type": "watch_stop"])
     }
 
+    /// Follow a chess game: `side` is "w" or "b"
+    func sendChessStart(side: String) async throws {
+        try await sendJSON(["type": "chess_start", "color": side])
+    }
+
+    func sendChessStop(review: Bool) async throws {
+        try await sendJSON(["type": "chess_stop", "review": review])
+    }
+
     /// Report the result of a phone action back to Claude
     func sendActionResult(id: String, result: ActionResult) async throws {
         try await sendJSON(["type": "action_result", "id": id, "ok": result.ok, "message": result.message])
@@ -555,6 +579,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
             ("mode", message.mode.name), ("mode_prompt", message.mode.systemPrompt),
         ]
         if let reply = message.inReplyTo { fields.append(("in_reply_to", reply)) }
+        if message.isChess { fields.append(("chess", "1")) }
 
         var body = Data()
         for (key, value) in fields {

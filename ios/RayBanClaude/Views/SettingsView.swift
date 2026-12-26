@@ -308,6 +308,7 @@ struct SettingsView: View {
             Text(viewModel.config.wakeWordEnabled
                  ? "Decí “Hey Claude”, “Oye Claude” o “Claudi”, también con el iPhone bloqueado. Para oírte, el micrófono queda prendido y iOS muestra el ícono naranja."
                  : "Mantené apretado el botón de fotos de los lentes y hablá. Un toque corto: Claude te dice qué ves. El micrófono se prende solo en ese momento. Dejá la app abierta en pantalla: con el iPhone bloqueado no funciona.")
+            + Text("\n\nAtajo: en la app Atajos está “Hablar con Claude”. Ponelo en el botón de acción o en Accesibilidad → Tocar → Tocar atrás, y se abre ya escuchando.")
         }
     }
 
@@ -362,7 +363,7 @@ struct SettingsView: View {
         } header: {
             HUDLabel("Cómo te escucha")
         } footer: {
-            Text("Si te corta antes de terminar, subí la pausa. Decí “basta” para interrumpirlo, “vigilá…” o “avisame cuando…” para que mire por vos, y “dejá de vigilar” para cortar.")
+            Text("Si te corta antes de terminar, subí la pausa. Decí “basta” para interrumpirlo, “vigilá…” o “avisame cuando…” para que mire por vos, y “dejá de vigilar” para cortar. “Guardá esto” pasa el pizarrón a un apunte en tu PC.")
         }
     }
 

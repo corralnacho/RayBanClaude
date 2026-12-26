@@ -8,6 +8,8 @@ struct ContentView: View {
     @State private var textInput = ""
     @State private var hasRequestedPermissions = false
     @State private var showQuickActions = false
+    @State private var showChess = false
+    @State private var asksForNumber = false
 
     var body: some View {
         layeredContent
@@ -17,6 +19,16 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView(viewModel: viewModel, rayBanManager: viewModel.rayBanManager, modeManager: viewModel.modeManager)
+            }
+            .fullScreenCover(isPresented: $showChess, onDismiss: updateIdleTimer) {
+                ChessView(viewModel: viewModel, chess: viewModel.chess)
+            }
+            .alert("¿A quién llamás?", isPresented: $asksForNumber) {
+                TextField("Número con característica", text: $viewModel.config.videoCallNumber).keyboardType(.phonePad)
+                Button("Abrir WhatsApp") { Task { await viewModel.openVideoCall() } }
+                Button("Cancelar", role: .cancel) {}
+            } message: {
+                Text("Se abre el chat. Tocá la cámara para llamar y después apretá dos veces el botón de los lentes para mostrar lo que ves.")
             }
             .alert("¿Vincular con la PC?", isPresented: pairingBinding) {
                 Button("Vincular") { viewModel.confirmPairing() }
@@ -30,6 +42,7 @@ struct ContentView: View {
                 // Default: the iPhone may lock – the app keeps listening through the glasses (pocket mode)
                 updateIdleTimer()
                 if DemoMode.showSettings { showSettings = true }
+                if DemoMode.showChess { showChess = true }
             }
             .onChange(of: viewModel.config.keepScreenOn) { _, _ in updateIdleTimer() }
             .onChange(of: viewModel.config.wakeWordEnabled) { _, _ in updateIdleTimer() }
@@ -77,6 +90,7 @@ struct ContentView: View {
             cardsSection
             HStack(spacing: 8) {
                 liveButton
+                videoCallButton
                 textInputBar
             }
             .padding(.horizontal, 16)
@@ -92,6 +106,9 @@ struct ContentView: View {
             if !viewModel.phoneActions.timers.isEmpty {
                 TimersBar(timers: viewModel.phoneActions.timers) { viewModel.phoneActions.cancel($0) }
                     .padding(.top, 6)
+            }
+            if viewModel.modeManager.activeMode.id == VisionMode.chess.id || viewModel.chess.isRunning {
+                chessButton.padding(.horizontal, 16).padding(.top, 8)
             }
             if showQuickActions {
                 quickActionBar.padding(.top, 6).transition(.opacity)
@@ -156,7 +173,7 @@ struct ContentView: View {
 
     /// Talking by button only works while the app is open – so the display stays on in that mode
     private func updateIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = viewModel.config.keepScreenOn || !viewModel.config.wakeWordEnabled
+        UIApplication.shared.isIdleTimerDisabled = viewModel.config.keepScreenOn || !viewModel.config.wakeWordEnabled || viewModel.chess.isRunning
     }
 
     private var messageDraftBinding: Binding<MessageDraft?> {
@@ -457,7 +474,34 @@ struct ContentView: View {
 
     // MARK: - Input
 
-    /// Live mode on/off: the camera stays on and answers come without waiting for a photo
+    private var chessButton: some View {
+        Button {
+            haptic(.medium)
+            showChess = true
+        } label: {
+            Label(viewModel.chess.isRunning ? "Siguiendo la partida" : "Ajedrez automático", systemImage: "checkerboard.rectangle")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(HUDButtonStyle(color: .hudOK, filled: viewModel.chess.isRunning))
+    }
+
+    private var videoCallButton: some View {
+        Button {
+            haptic(.medium)
+            asksForNumber = true
+        } label: {
+            Image(systemName: "phone.badge.waveform.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.hudMuted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 12)
+                .hudPanel(border: .hudLineStrong)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Videollamada por WhatsApp")
+    }
+
+    /// Live mode on/off: every question goes out with a fresh photo
     private var liveButton: some View {
         let color = viewModel.isLive ? Color.hudBad : Color.hudMuted
         return Button {

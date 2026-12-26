@@ -26,12 +26,31 @@ final class AudioSessionManager {
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
         }
         try session.setActive(true)
+        if usesSpeaker { try session.overrideOutputAudioPort(.speaker) }
         routeToBluetoothMicIfAvailable()
+    }
+
+    /// Everything the app says comes from the iPhone speaker, although the glasses are connected
+    private(set) var usesSpeaker = false
+
+    func setSpeaker(_ on: Bool) {
+        guard on != usesSpeaker else { return }
+        usesSpeaker = on
+        let session = AVAudioSession.sharedInstance()
+        do {
+            // With the glasses' microphone (HFP) the voice would follow it – so the iPhone microphone has to be chosen too
+            if on { try session.setPreferredInput(session.availableInputs?.first { $0.portType == .builtInMic }) }
+            try session.overrideOutputAudioPort(on ? .speaker : .none)
+        } catch {
+            print("[Audio] Switching the speaker failed: \(error)")
+        }
+        if !on { routeToBluetoothMicIfAvailable() }
     }
 
     /// Order for microphone and speaker: Ray-Ban Meta → other Bluetooth headset → iPhone.
     /// With Bluetooth voice connections (HFP), the speaker automatically follows the microphone.
     func routeToBluetoothMicIfAvailable() {
+        guard !usesSpeaker else { return }
         let session = AVAudioSession.sharedInstance()
         guard let inputs = session.availableInputs else { return }
         let current = session.currentRoute.inputs.first

@@ -393,11 +393,12 @@ final class SpeechManager: NSObject, ObservableObject {
 
     /// Speech output with the free, built-in iPhone voice. While it speaks, the microphone keeps
     /// listening for “stop” and the wake word (barge-in).
-    func speak(_ text: String) {
+    /// - Parameter detectsLanguage: false for texts that are always in the app's language (chess squares confuse the detection)
+    func speak(_ text: String, detectsLanguage: Bool = true) {
         stopSpeaking()
         isSpeaking = true
         spokenWords = Set(VoiceCommand.words(in: text))
-        speakWithApple(text)
+        speakWithApple(text, detectsLanguage: detectsLanguage)
         guard bargeInEnabled else { return }
         do {
             try startListening(mode: .bargeIn)
@@ -421,10 +422,10 @@ final class SpeechManager: NSObject, ObservableObject {
         onSpeechFinished?()
     }
 
-    private func speakWithApple(_ text: String) {
+    private func speakWithApple(_ text: String, detectsLanguage: Bool) {
         try? AudioSessionManager.shared.configureForVoiceChat()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice(for: text)
+        utterance.voice = voice(for: detectsLanguage ? text : "")
         utterance.rate = min(max(voiceRate, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
         appleSynthesizer.speak(utterance)
     }

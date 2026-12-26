@@ -1,12 +1,13 @@
 import SwiftUI
 
 /// Demo mode for screenshots (simulator without camera, PC and glasses).
-/// Start with the arguments `-demo`, optionally `-demoConfirm` or `-demoSettings`.
+/// Start with the arguments `-demo`, optionally `-demoConfirm`, `-demoSettings` or `-demoChess`.
 enum DemoMode {
     private static let arguments = ProcessInfo.processInfo.arguments
 
     static var isActive: Bool { arguments.contains("-demo") }
     static var showSettings: Bool { isActive && arguments.contains("-demoSettings") }
+    static var showChess: Bool { isActive && arguments.contains("-demoChess") }
     static var showConfirmation: Bool { isActive && arguments.contains("-demoConfirm") }
 }
 

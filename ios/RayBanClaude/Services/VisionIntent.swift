@@ -30,6 +30,8 @@ enum VisionIntent {
         "this one", "this thing", "in front of me", "in my hand", "what i see", "looking at",
         "esto de acá", "esto de aca", "esto de aquí", "esto de aqui", "lo que veo", "delante de mí", "delante de mi",
         "frente a mí", "frente a mi", "en mi mano", "esto que tengo",
+        "guardá esto", "guarda esto", "guardame esto", "guardá lo que", "guarda lo que", "anotá esto", "anota esto",
+        "save this", "save that",
     ]
 
     /// Short questions that make no sense without an image
@@ -43,18 +45,6 @@ enum VisionIntent {
         "quien es este", "cuánto cuesta esto", "cuanto cuesta esto", "de qué color", "de que color", "qué modelo",
         "que modelo", "es real esto", "esto es real", "se puede comer esto", "qué tipo de", "que tipo de",
     ]
-
-    /// Word prefixes for questions about small print – the live image is too coarse for them, so a real photo is taken
-    private static let detailStems = [
-        "lee", "lea", "leé", "lee", "read", "texto", "text", "dice", "says", "escrit", "letra", "número", "numero", "precio",
-        "ejercicio", "problema", "tablero", "ajedrez", "página", "pagina", "hoja", "libro", "etiquet", "cartel", "letrero",
-        "menú", "menu", "código", "codigo", "pantalla", "pizarr", "traduc", "translat", "document", "ticket", "factura",
-    ]
-
-    static func needsDetail(_ text: String) -> Bool {
-        let words = text.lowercased().components(separatedBy: CharacterSet.letters.inverted)
-        return words.contains { word in detailStems.contains { word.hasPrefix($0) } }
-    }
 
     static func needsImage(_ text: String) -> Bool {
         let lowered = text.lowercased()
