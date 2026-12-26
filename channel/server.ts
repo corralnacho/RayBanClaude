@@ -38,6 +38,7 @@ import type { WatchConfig } from './lib/config.ts'
 import { writeGrant } from './lib/grants.ts'
 import { findTailscaleBindIp, findTailscaleName, isLocalRequest, phoneWarning } from './lib/network.ts'
 import { addFact, cleanMemoryItems, forgetFact, MEMORY_TOOLS, memoryBlock, memoryKey } from './lib/memory.ts'
+import { localTime, weatherReport } from './lib/weather.ts'
 import { INBOX_DIR, OUTBOX_DIR, STATE_DIR, TOKEN_FILE } from './lib/paths.ts'
 import { configuredPort, PORT_KEY } from './lib/port.ts'
 import { runSelfCheck } from './lib/selfcheck.ts'
@@ -524,7 +525,9 @@ const INSTRUCTIONS = [
   '- Answer in the language the user speaks.',
   '- Give the answer itself, right away. Never say what you are going to do, are doing or did ("I will search …", "Let me check …"):',
   '  for a question, send exactly one reply, and it contains the answer.',
-  '- For anything current (weather, temperature, news, results, prices) use WebSearch straight away. It is approved: do not ask first and',
+  '- Time and date: every message carries local_time – answer from it, without any tool.',
+  '- Weather, temperature, rain: call weather with the town. Say only what was asked, e.g. "Hace 27 grados y no va a llover."',
+  '- For anything else that is current (news, results, prices) use WebSearch straight away. It is approved: do not ask first and',
   '  do not call confirm_action for it. Prefer it over WebFetch and shell commands, which make the user wait for an approval.',
   '- For weather and nearby places use the town from the memory list. If you do not know it, ask for it in one short question.',
   '',
@@ -639,6 +642,18 @@ const TOOLS = [
     description: 'Answer to a watch frame when nothing is worth saying. Stays silent and lets the next frame through.',
     inputSchema: NO_ARGS_SCHEMA,
   },
+  {
+    name: 'weather',
+    description: 'Current weather, rain in the next hours and the forecast for a town. Fast, approved, needs no confirmation. '
+      + 'Use it for every question about temperature, rain, wind or what to wear.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        place: { type: 'string', description: 'Name of the town only, e.g. "Villa Ballester". Never an address or coordinates.' },
+      },
+      required: ['place'],
+    },
+  },
   PHONE_ACTION_TOOL,
   ...MEMORY_TOOLS,
 ] as const
@@ -747,6 +762,10 @@ const TOOL_HANDLERS: Readonly<Record<string, (args: ToolArgs) => Promise<ToolRes
   async watch_pass() {
     clearWatchFrame()
     return textResult('ok')
+  },
+
+  async weather(args) {
+    return textResult(await weatherReport(cleanText(args.place, C.MAX_PLACE_CHARS)))
   },
 
   async phone_action(args) {
@@ -901,6 +920,7 @@ function deliver(msg: Inbound): void {
     message_id: msg.id,
     user: 'phone',
     ts: new Date().toISOString(),
+    local_time: localTime(),
     ...(msg.mode && !msg.watch ? { mode: msg.mode } : {}),
     ...(msg.image ? { file_path: msg.image.path } : {}),
     ...(msg.inReplyTo ? { request_id: msg.inReplyTo } : {}),

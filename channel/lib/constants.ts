@@ -103,6 +103,14 @@ export const MAX_MEMORY_ITEMS = 200
 export const MAX_MEMORY_ITEM_CHARS = 300
 
 
+// ── Weather (Open-Meteo) ───────────────────────────────────────────────────
+export const WEATHER_TIMEOUT_MS = 6000
+export const WEATHER_CACHE_MINUTES = 10
+export const WEATHER_CACHE_PLACES = 20
+export const WEATHER_FORECAST_DAYS = 4
+export const HOURS_AHEAD = 12
+export const MAX_PLACE_CHARS = 80
+
 // ── Token ──────────────────────────────────────────────────────────────────
 export const TOKEN_BYTES = 24              // → 48 hex characters
 export const TOKEN_PREVIEW_CHARS = 4
