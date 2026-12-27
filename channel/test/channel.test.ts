@@ -637,6 +637,40 @@ describe('Chess', () => {
     ws.close()
   })
 
+  test('takes only the changed squares, and asks for the whole board when they do not fit', async () => {
+    const { ws, inbox } = await openSocket()
+    chess.inbox = inbox
+    ws.send(JSON.stringify({ type: 'chess_start', color: 'w' }))
+    await waitFor(() => events('started')[0], 'started')
+    expect((await look(fenAfter(), 'w')).event).toBe('move')
+    const shoot = async (id: string, pressed: boolean): Promise<string> => {
+      ws.send(JSON.stringify({ id, chess: true, pressed, source: 'rayban', image: Buffer.from(FAKE_JPEG).toString('base64') }))
+      return String((await notification('notifications/claude/channel', p => (p.meta as Record<string, string>)?.message_id === id)).content)
+    }
+    const report = (args: Record<string, unknown>): Promise<Record<string, unknown>> => rpc('tools/call', { name: 'chess_board', arguments: { visible: true, ...args } })
+    const answered = (id: string): Promise<Record<string, unknown>> => waitFor(() => inbox.find(m => m.type === 'chess' && m.frame === id), `answer to ${id}`)
+
+    expect(await shoot('quick-1', false)).toContain('`changes`')
+    expect((await report({ changes: ['e2.', 'e4P', 'e7.', 'e5p'] })).isError).toBeFalsy()
+    expect((await answered('quick-1')).event).toBe('move')
+
+    // A square too many: the same picture has to be read completely
+    expect(await shoot('quick-2', false)).toContain('`changes`')
+    expect((await report({ changes: ['g1.'] })).isError).toBe(true)
+    expect(inbox.some(m => m.frame === 'quick-2')).toBe(false)
+    expect((await report({ rows: viewRows(fenAfter('e4', 'e5', 'Nf3', 'Nc6'), 'w') })).isError).toBeFalsy()
+    expect((await answered('quick-2')).event).toBe('move')
+
+    // "Nothing changed" is not enough after a press, but fine otherwise
+    await shoot('quick-3', true)
+    expect((await report({ changes: [] })).isError).toBe(true)
+    expect((await report({ rows: viewRows(fenAfter('e4', 'e5', 'Nf3', 'Nc6'), 'w') })).isError).toBeFalsy()
+    await shoot('quick-4', false)
+    expect((await report({ changes: [] })).isError).toBeFalsy()
+    expect((await answered('quick-4')).event).toBe('look')
+    ws.close()
+  })
+
   test('says that the board is not visible only when it keeps happening', async () => {
     const { ws, inbox } = await openSocket()
     chess.inbox = inbox

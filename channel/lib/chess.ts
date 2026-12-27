@@ -11,7 +11,7 @@ import type { Move } from 'chess.js'
 import {
   BOARD_SIDE, CHESS_LONG_LINE, CHESS_MAX_MISREAD, CHESS_MAX_UNKNOWN, CHESS_MIN_LOSS, CHESS_PATIENCE, CHESS_SCORE_CAP, CHESS_WORST_MOVES,
 } from './constants.ts'
-import { BOARD_ROW, DOT_RUN, EMPTY_RUN } from './patterns.ts'
+import { BOARD_ROW, DOT_RUN, EMPTY_RUN, SQUARE_CHANGE } from './patterns.ts'
 
 export type Side = 'w' | 'b'
 /** 64 characters from a8 to h1: piece letters (white upper case), "." = empty, "?" = not readable */
@@ -61,6 +61,26 @@ export function placementOf(fen: string): Placement {
 export function viewRows(fen: string, bottom: Side): string[] {
   const view = fromView(placementOf(fen), bottom)
   return Array.from({ length: BOARD_SIDE }, (_, row) => view.slice(row * BOARD_SIDE, (row + 1) * BOARD_SIDE))
+}
+
+/** The same with the names of the squares at the edges, for naming single squares */
+export function labelledView(fen: string, bottom: Side): string {
+  const files = bottom === 'w' ? [...FILES] : [...FILES].reverse()
+  const rows = viewRows(fen, bottom).map((row, i) => `${bottom === 'w' ? BOARD_SIDE - i : i + 1} ${[...row].join(' ')}`)
+  return [`  ${files.join(' ')}`, ...rows].join('\n')
+}
+
+/** Only the squares that changed ("e2.", "e4P"), put into the known position. undefined = not readable. */
+export function applyChanges(fen: string, raw: unknown): Placement | undefined {
+  if (!Array.isArray(raw) || !raw.every((c): c is string => typeof c === 'string' && SQUARE_CHANGE.test(c))) return undefined
+  const changed = new Map(raw.map(change => [squareIndex(change), change.at(-1) ?? UNKNOWN]))
+  return [...placementOf(fen)].map((piece, i) => changed.get(i) ?? piece).join('')
+}
+
+/** Do these squares add up to moves the rules allow, without a single one left over? */
+export function isLegalChange(fen: string, seen: Placement): boolean {
+  const match = seen.includes(UNKNOWN) ? undefined : matchMoves(fen, seen)
+  return !!match && match.misread === 0 && match.moves.length > 0
 }
 
 function occupant(piece: string): string {
@@ -243,6 +263,11 @@ export class Game {
   private stillLooks = 0
 
   constructor(readonly user: Side) {}
+
+  /** Is the position known for sure, so that naming the changed squares is enough? */
+  get isSettled(): boolean {
+    return this.confirmed && !this.isTurnOpen && !this.pending
+  }
 
   /** false as well while it is not clear whose turn it is – better silent than a move too early */
   get isUsersTurn(): boolean {

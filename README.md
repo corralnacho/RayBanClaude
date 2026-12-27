@@ -48,6 +48,7 @@ No API key, no paid service.
 | File | Purpose |
 |---|---|
 | `start-glasses.cmd` | Starts the server and Claude Code together |
+| `start-ajedrez.cmd` | The same with a quick model for following a chess game (`start-ajedrez.cmd sonnet` for another one) |
 | `firewall.cmd` | Run as administrator: clears the rules Windows made for Bun, adds the Tailscale-only rules (port, and `bun.exe` so the Windows popup stays away). `remove` takes ours out |
 | `firewall-status.cmd` | Lists every inbound rule touching Bun or port 18790, with a verdict. No administrator needed |
 | `never-sleep.cmd` | `on` / `off` / `status`: keep the PC awake while plugged in |

@@ -2,7 +2,7 @@
  * Central constants of the channel server (limits, times, HTTP status codes).
  */
 
-export const VERSION = '2.3.0'
+export const VERSION = '2.4.0'
 export const SERVER_NAME = 'raybanclaude'
 
 // ── Units ──────────────────────────────────────────────────────────────
@@ -125,7 +125,11 @@ export const ENGINE_START_TIMEOUT_MS = 15_000
 export const ENGINE_TIMEOUT_MARGIN_MS = 5000
 export const MATE_CENTIPAWNS = 10_000
 /** Thinking time for a suggested move – on a normal PC far beyond grandmaster level already */
-export const CHESS_MOVE_TIME_MS = 700
+export const CHESS_MOVE_TIME_MS = 400
+/** Per possible reply while the opponent is thinking */
+export const CHESS_PONDER_TIME_MS = 200
+/** Pictures "without a change" in a row until the whole board is read again to be sure */
+export const CHESS_FULL_READ_AFTER = 3
 export const CHESS_REVIEW_TIME_MS = 150
 /** Squares Claude may misread before a picture stops counting as "this position" */
 export const CHESS_MAX_MISREAD = 2

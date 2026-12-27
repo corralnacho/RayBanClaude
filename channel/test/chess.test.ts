@@ -4,10 +4,11 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { Chess, DEFAULT_POSITION } from 'chess.js'
 import { CHESS_MOVE_TIME_MS } from '../lib/constants.ts'
 import {
-  fenFromPlacement, fullMove, Game, gameOverText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
+  applyChanges, fenFromPlacement, fullMove, Game, gameOverText, isLegalChange, labelledView, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
 } from '../lib/chess.ts'
 import type { Side } from '../lib/chess.ts'
 import { evaluate, stopEngine } from '../lib/engine.ts'
+import { bestMove, ponder } from '../lib/ponder.ts'
 
 afterAll(stopEngine)
 
@@ -69,6 +70,29 @@ describe('which moves were played', () => {
     expect(matchMoves(DEFAULT_POSITION, seen)).toBeUndefined()
     expect(matchLongLine(DEFAULT_POSITION, seen)).toHaveLength(4)
     expect(matchLongLine(DEFAULT_POSITION, smudge(seen, 40, 'n'))).toBeUndefined()
+  })
+})
+
+describe('only the changed squares', () => {
+  test('names the squares as the user sees them', () => {
+    expect(labelledView(DEFAULT_POSITION, 'w').split('\n').slice(0, 2)).toEqual(['  a b c d e f g h', '8 r n b q k b n r'])
+    expect(labelledView(DEFAULT_POSITION, 'b').split('\n').slice(0, 2)).toEqual(['  h g f e d c b a', '1 R N B K Q B N R'])
+  })
+
+  test('are put into the known position', () => {
+    expect(applyChanges(DEFAULT_POSITION, ['e2.', 'e4P', 'c7.', 'c5p'])).toBe(placementOf(after('e4', 'c5')))
+    expect(applyChanges(DEFAULT_POSITION, [])).toBe(placementOf(DEFAULT_POSITION))
+    expect(applyChanges(DEFAULT_POSITION, ['i9P'])).toBeUndefined()
+    expect(applyChanges(DEFAULT_POSITION, 'e2.')).toBeUndefined()
+  })
+
+  test('count only if they are legal moves without a rest', () => {
+    const legal = (...changes: string[]): boolean => isLegalChange(DEFAULT_POSITION, applyChanges(DEFAULT_POSITION, changes)!)
+    expect(legal('e2.', 'e4P')).toBe(true)
+    expect(legal('e4P')).toBe(false)
+    expect(legal('e2.', 'e4P', 'h5n')).toBe(false)
+    expect(legal('e2.', 'e4?')).toBe(false)
+    expect(legal()).toBe(false)
   })
 })
 
@@ -195,6 +219,32 @@ describe('Stockfish', () => {
     expect(both[1].best).toBe('h1g2')
     stopEngine()
     expect((await evaluate(DEFAULT_POSITION, 50)).best).toHaveLength(4)
+  }, ENGINE_TEST_TIMEOUT_MS)
+
+  test('has the answer ready when the opponent has moved', async () => {
+    await ponder(after('e4'))
+    const started = performance.now()
+    const move = await bestMove(after('e4', 'e5'))
+    expect(performance.now() - started).toBeLessThan(20)
+    expect(move).toHaveLength(4)
+  }, ENGINE_TEST_TIMEOUT_MS)
+
+  test('stops thinking ahead at once when something else is asked', async () => {
+    const ahead = ponder(after('d4'))
+    const started = performance.now()
+    expect(await bestMove('5r1k/6pp/8/8/8/8/6PP/5R1K b - - 0 1')).toBe('f8f1')
+    expect(performance.now() - started).toBeLessThan(1500)
+    await ahead
+  }, ENGINE_TEST_TIMEOUT_MS)
+
+  test('a stop in the middle does not block the next game', async () => {
+    const ahead = ponder(after('c4'))
+    await Bun.sleep(300)
+    stopEngine()
+    const started = performance.now()
+    expect(await bestMove(after('e4', 'e5'))).toHaveLength(4)
+    expect(performance.now() - started).toBeLessThan(3000)
+    await ahead
   }, ENGINE_TEST_TIMEOUT_MS)
 
   test('the review names the blunder', async () => {

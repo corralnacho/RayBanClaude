@@ -21,6 +21,8 @@ interface Engine {
   readonly proc: Subprocess<'pipe', 'pipe', 'ignore'>
   buffer: string
   onLine: (line: string) => void
+  /** Ends the running search when the engine is stopped */
+  onStop: () => void
 }
 
 const shared = { engine: undefined as Engine | undefined, queue: Promise.resolve() as Promise<unknown> }
@@ -31,22 +33,26 @@ function say(engine: Engine, line: string): void {
 }
 
 export function stopEngine(): void {
-  shared.engine?.proc.kill()
+  const { engine } = shared
   shared.engine = undefined
+  engine?.proc.kill()
+  engine?.onStop()
 }
 
 /** Resolves with the first line `pick` accepts; a silent engine is stopped, the next search starts a new one. */
 function waitForLine<TValue>(engine: Engine, timeoutMs: number, pick: (line: string) => TValue | undefined): Promise<TValue> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      stopEngine()
-      reject(new Error('The chess engine did not answer'))
-    }, timeoutMs)
+    const timer = setTimeout(stopEngine, timeoutMs)
+    engine.onStop = () => {
+      clearTimeout(timer)
+      reject(new Error('The chess engine was stopped or did not answer'))
+    }
     engine.onLine = line => {
       const value = pick(line)
       if (value === undefined) return
       clearTimeout(timer)
       engine.onLine = () => undefined
+      engine.onStop = () => undefined
       resolve(value)
     }
   })
@@ -55,7 +61,7 @@ function waitForLine<TValue>(engine: Engine, timeoutMs: number, pick: (line: str
 async function runningEngine(): Promise<Engine> {
   if (shared.engine && shared.engine.proc.exitCode === null) return shared.engine
   const proc = Bun.spawn([process.execPath, ENGINE_FILE], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', windowsHide: true })
-  const engine: Engine = { proc, buffer: '', onLine: () => undefined }
+  const engine: Engine = { proc, buffer: '', onLine: () => undefined, onStop: () => undefined }
   shared.engine = engine
   const decoder = new TextDecoder()
   void proc.stdout.pipeTo(new WritableStream({
