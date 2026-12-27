@@ -927,7 +927,7 @@ struct PhotoCloseButton: View {
             HStack {
                 Spacer()
                 Button { rayBanManager.clearLastPhoto() } label: {
-                    Label("Sacar foto", systemImage: "xmark")
+                    Label("Quitar foto", systemImage: "xmark")
                 }
                 .buttonStyle(HUDButtonStyle(color: .hudInk))
                 .background(Color.hudBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
