@@ -1,8 +1,12 @@
 /** Chess: reading the board, following the game, words, engine and review. */
 
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { createPhotosFolder, keepUnread } from '../lib/chess-photos.ts'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { Chess, DEFAULT_POSITION } from 'chess.js'
-import { CHESS_MOVE_TIME_MS } from '../lib/constants.ts'
+import { CHESS_MOVE_TIME_MS, CHESS_PHOTOS_MAX } from '../lib/constants.ts'
 import {
   fenFromPlacement, fullMove, Game, gameOverText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
 } from '../lib/chess.ts'
@@ -232,4 +236,21 @@ describe('Stockfish', () => {
     expect(reviewText(mistakes, 3)).toContain('En tu jugada 3 moviste caballo de ge ocho a efe seis. Convenía')
     expect(reviewText([], 0)).toContain('No llegué a ver')
   }, ENGINE_TEST_TIMEOUT_MS)
+})
+
+describe('photos that could not be read', () => {
+  test('are kept only when switched on, at most fifty, and nothing else is touched', () => {
+    const home = mkdtempSync(join(tmpdir(), 'chess-photos-'))
+    const photo = join(home, 'photo.jpg')
+    writeFileSync(photo, 'x')
+    expect(keepUnread(home, photo, 'blurred')).toBe(false)
+    const folder = createPhotosFolder(home)
+    writeFileSync(join(folder, 'familia.jpg'), 'x')
+    Array.from({ length: CHESS_PHOTOS_MAX + 3 }, (_, i) => keepUnread(home, photo, 'no board', new Date(Date.UTC(2026, 0, 1, 0, i))))
+    const names = readdirSync(folder).sort()
+    expect(names).toHaveLength(CHESS_PHOTOS_MAX + 1)
+    expect(names).toContain('familia.jpg')
+    expect(names[0]).toContain('00-03-00')
+    rmSync(home, { recursive: true, force: true })
+  })
 })

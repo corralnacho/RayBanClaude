@@ -8,8 +8,10 @@
 
 import { Chess, DEFAULT_POSITION, validateFen } from 'chess.js'
 import type { Move } from 'chess.js'
+import { clearPlacement, combined, couldBe, doubtIn, isReachable, showsChanges, turned, turnFromMarks } from './board-guess.ts'
+import type { Reading } from './board-reader.ts'
 import {
-  BOARD_SIDE, CHESS_LONG_LINE, CHESS_MAX_CHANGES, CHESS_MAX_MISREAD, CHESS_MAX_UNKNOWN, CHESS_MIN_LOSS, CHESS_PATIENCE, CHESS_SCORE_CAP, CHESS_WORST_MOVES,
+  BOARD_SIDE, CHESS_BEYOND_DOUBT, CHESS_CLEAR_DOUBT, CHESS_LONG_LINE, CHESS_MARK_LOOKS, CHESS_MAX_DOUBT, CHESS_MIN_LEAD, CHESS_MAX_CHANGES, CHESS_MAX_MISREAD, CHESS_MAX_UNKNOWN, CHESS_MIN_LOSS, CHESS_PATIENCE, CHESS_SCORE_CAP, CHESS_SURE, CHESS_SURE_TWICE, CHESS_WITNESS_DOUBT, CHESS_WORST_MOVES,
 } from './constants.ts'
 import { BOARD_ROW, DOT_RUN, EMPTY_RUN } from './patterns.ts'
 
@@ -232,13 +234,50 @@ export function gameOverText(fen: string, user: Side): string {
   return game.isStalemate() || game.isInsufficientMaterial() ? 'Tablas.' : ''
 }
 
+// ── From likelihoods to the moves that were played ───────────────────────────
+
+/** Moves that explain a reading, from which position, and seen from which side */
+interface Line {
+  readonly start: string
+  readonly moves: readonly Move[]
+  readonly view: Reading
+  /** Only one side can have begun */
+  readonly isTurnClear: boolean
+}
+
+/** The line that explains the photo – if it does so well, and clearly better than every other position. */
+function likeliestLine(starts: readonly string[], views: readonly Reading[], suggested: string): Line | undefined {
+  const judged = views.map(view => ({ view, doubt: doubtIn(view) }))
+  const rate = (start: string, candidates: readonly Candidate[]) => candidates.flatMap(({ moves, placement }) =>
+    judged.map(({ view, doubt }) => ({ start, moves, placement, view, doubt: doubt(placement) })))
+  const pick = (all: ReturnType<typeof rate>): Line | undefined => {
+    const [best, ...rest] = [...all].sort((a, b) => a.doubt - b.doubt || a.moves.length - b.moves.length
+      // Same picture either way: rather the line that starts with the suggested move
+      || Number(b.moves[0]?.lan === suggested) - Number(a.moves[0]?.lan === suggested))
+    if (!best || best.doubt > CHESS_MAX_DOUBT || !showsChanges(best.view, placementOf(best.start), best.placement)) return undefined
+    const rival = rest.find(entry => entry.placement !== best.placement)
+    if (rival && rival.doubt - best.doubt < CHESS_MIN_LEAD) return undefined
+    const isTurnClear = !rest.some(entry => entry.placement === best.placement && entry.start !== best.start && entry.moves.length === best.moves.length)
+    return { start: best.start, moves: best.moves, view: best.view, isTurnClear }
+  }
+  const near = starts.map(fen => ({ fen, now: { moves: [], placement: placementOf(fen), fen } satisfies Candidate }))
+    .map(({ fen, now }) => ({ fen, now, one: step(now) }))
+  const close = near.flatMap(({ fen, now, one }) => rate(fen, [now, ...one]))
+  // Two moves are looked at only if none or one does not explain everything: that takes longer
+  if (close.some(entry => entry.doubt < CHESS_CLEAR_DOUBT)) return pick(close)
+  return pick([...close, ...near.flatMap(({ fen, one }) => rate(fen, one.flatMap(step)))])
+}
+
 // ── The game ─────────────────────────────────────────────────────────────────
+
+/** Why a photo that shows the board did not count: too poor, no possible position (a piece on its way), or a second one has to agree */
+export type Doubt = 'blurred' | 'impossible' | 'second look'
 
 export type Step =
   /** Nothing new on the board */
   | { readonly kind: 'same' }
   /** The board is there, but fits nothing yet – look again */
-  | { readonly kind: 'unsure' }
+  | { readonly kind: 'unsure'; readonly why?: Doubt }
   /** One or two moves were played, or a new position was taken over */
   | { readonly kind: 'moved' }
 
@@ -251,6 +290,8 @@ export class Game {
   private confirmed = false
   /** What the last picture seemed to show when it did not fit exactly – it counts when the next one says the same */
   private pending: Placement | undefined
+  /** The last photo, if nothing followed from it: together with the next one it may be enough */
+  private unsolved: Reading | undefined
   /** The thread was lost and the board alone does not tell whose turn it is */
   isTurnOpen = false
   /** Pictures without any change since then */
@@ -258,34 +299,117 @@ export class Game {
 
   constructor(readonly user: Side) {}
 
-  /**
-   * Turns a reading by colour alone ("w", "b", ".", "?" as seen in the picture) into a view for `see` – but only if it
-   * fits the game beyond doubt. undefined: look again, or let Claude read which pieces are there.
-   */
-  recognize(colours: string): Placement | undefined {
-    const known = placementOf(this.fen)
-    const turns = this.isTurnOpen ? [this.user, other(this.user)] : [new Chess(this.fen).turn()]
-    const fens = turns.map(side => this.isTurnOpen ? fenFromPlacement(known, side) : this.fen).filter(fen => fen !== undefined)
-    const views = [this.user, other(this.user)]
-      .map(bottom => [...fromView(colours, bottom)].map((colour, i) => {
-        if (colour === EMPTY || colour === UNKNOWN) return colour
-        const piece = known[i] ?? EMPTY
-        // Any piece of that colour will do: the rules tell which one it is
-        return occupant(piece) === colour ? piece : colour === 'w' ? 'P' : 'p'
-      }).join(''))
-      .filter(isReadable)
-    const fitting = views.find(seen => fens.some(fen => {
-        const match = matchMoves(fen, seen, this.suggested)
-        const moves = match?.misread === 0 && !match.isAmbiguous ? match.moves : this.isTurnOpen ? undefined : matchLongLine(fen, seen)
-        // What a pawn turned into cannot be told from the colour
-        return !!moves && !moves.some(move => move.promotion)
-      }))
-    return fitting && fromView(fitting, this.user)
-  }
-
   /** false as well while it is not clear whose turn it is – better silent than a move too early */
   get isUsersTurn(): boolean {
     return !this.isTurnOpen && new Chess(this.fen).turn() === this.user
+  }
+
+  /**
+   * Takes in what this PC read from a photo. Fitting moves count at once; if the thread is lost – however many moves
+   * were missed – the board itself tells where the game stands: from one photo if every square is beyond doubt,
+   * otherwise from two that agree.
+   */
+  look(reading: Reading, isAfterRival = false): Step {
+    if (isAfterRival && this.isTurnOpen) this.openFor(this.user)
+    const { unsolved } = this
+    const both = unsolved && combined(unsolved, reading)
+    // Two photos of different positions put together prove nothing: the newer one has to fit by itself as well
+    const joint = both && this.lineIn(both, reading)
+    const line = [this.lineIn(reading), joint].find(found => !!found && !this.isContradicted(found))
+    const step = line ? this.follow(line) : this.relocate(reading, isAfterRival)
+    this.unsolved = step.kind === 'unsure' ? reading : undefined
+    return step
+  }
+
+  /** As seen with White at the bottom – from the user's side, and from the other one in case the board is turned */
+  private viewsOf(reading: Reading): Reading[] {
+    return [this.user, other(this.user)].map(bottom => bottom === 'w' ? reading : turned(reading))
+  }
+
+  /** The yellow squares show that the other side moved last: more was played than this line knows */
+  private isContradicted({ start, moves, view }: Line): boolean {
+    const last = moves.at(-1)
+    const shown = last && !this.isTurnOpen ? turnFromMarks(view, placementOf(last.after)) : undefined
+    return !!shown && shown !== new Chess(last?.after ?? start).turn()
+  }
+
+  private lineIn(reading: Reading, witness = reading): Line | undefined {
+    const starts = this.isTurnOpen
+      ? [this.user, other(this.user)].map(side => fenFromPlacement(placementOf(this.fen), side)).filter(fen => fen !== undefined)
+      : [this.fen]
+    const line = likeliestLine(starts, this.viewsOf(reading), this.suggested)
+    if (!line || witness === reading) return line
+    const [before, after] = [placementOf(line.start), placementOf(line.moves.at(-1)?.after ?? line.start)]
+    const fits = this.viewsOf(witness).some(view => doubtIn(view)(after) <= CHESS_WITNESS_DOUBT && showsChanges(view, before, after))
+    return fits ? line : undefined
+  }
+
+  private openFor(side: Side): void {
+    this.fen = fenFromPlacement(placementOf(this.fen), side) ?? this.fen
+    this.isTurnOpen = false
+    this.stillLooks = 0
+  }
+
+  private follow({ start, moves, view, isTurnClear }: Line): Step {
+    const wasOpen = this.isTurnOpen
+    const shown = turnFromMarks(view, placementOf(moves.at(-1)?.after ?? start))
+    if (!moves.length) {
+      if (!wasOpen && (!shown || shown === new Chess(start).turn())) {
+        this.stillLooks = 0
+        return this.advance([], 0)
+      }
+      this.pending = undefined
+      this.stillLooks++
+      // The marks speak against the turn assumed so far: once is not enough for that.
+      // Nothing moves for a while and nothing is marked: the user is waiting for a suggestion
+      if (this.stillLooks < (wasOpen ? shown ? 1 : CHESS_PATIENCE : CHESS_MARK_LOOKS)) return { kind: 'same' }
+      this.openFor(shown ?? this.user)
+      return { kind: 'moved' }
+    }
+    this.fen = start
+    this.stillLooks = 0
+    this.isTurnOpen = false
+    const step = this.advance(moves, 0)
+    if (wasOpen && !isTurnClear) {
+      if (shown) this.openFor(shown)
+      else this.isTurnOpen = true
+    }
+    return step
+  }
+
+  /** The position in a reading, whatever came before. The user's side is at the bottom unless only the other way round is possible. */
+  private positionIn(reading: Reading, sure: number): { readonly placement: Placement; readonly view: Reading } | undefined {
+    return this.viewsOf(reading)
+      .map(view => ({ view, placement: clearPlacement(view, sure) ?? '' }))
+      .find(({ placement }) => !!placement && !!fenFromPlacement(placement, this.user))
+  }
+
+  /** What the last two photos show together – only if neither of them clearly shows something else anywhere */
+  private agreedPosition(reading: Reading): ReturnType<Game['positionIn']> {
+    const { unsolved } = this
+    const found = unsolved && this.positionIn(combined(unsolved, reading), CHESS_SURE_TWICE)
+    const fits = (photo: Reading): boolean => !!found && this.viewsOf(photo).some(view => couldBe(view, found.placement))
+    return unsolved && fits(unsolved) && fits(reading) ? found : undefined
+  }
+
+  private relocate(reading: Reading, isAfterRival: boolean): Step {
+    const single = this.confirmed ? this.positionIn(reading, CHESS_BEYOND_DOUBT) : undefined
+    const isObvious = !!single && !!turnFromMarks(single.view, single.placement) && isReachable(placementOf(this.fen), single.placement)
+    const found = isObvious ? single : this.agreedPosition(reading)
+    if (!found) {
+      if (!clearPlacement(reading)) return { kind: 'unsure', why: 'blurred' }
+      return { kind: 'unsure', why: this.positionIn(reading, CHESS_SURE) ? 'second look' : 'impossible' }
+    }
+    const { placement, view } = found
+    const isStart = placement === placementOf(DEFAULT_POSITION)
+    const shown = isStart ? undefined : turnFromMarks(view, placement)
+    const fen = isStart ? DEFAULT_POSITION : fenFromPlacement(placement, shown ?? this.user) ?? DEFAULT_POSITION
+    this.isTurnOpen = !isStart && !shown && !isAfterRival && this.confirmed && !new Chess(fen).inCheck()
+    this.stillLooks = 0
+    this.confirmed = true
+    this.fen = fen
+    this.suggested = ''
+    return { kind: 'moved' }
   }
 
   /**

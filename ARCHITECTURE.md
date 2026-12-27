@@ -99,3 +99,16 @@ less than `minChangePercent`. Claude answers each frame with `watch_pass` (silen
 Removed from the fork: the direct Anthropic-API mode, the gateway server, ElevenLabs, the Windows
 installer and its release workflow, the Claude-desktop bridge and the conversation history file
 (nothing is written to disk unless you say "save that").
+
+## Chess: reading the board on this PC
+
+A green and white board on a screen (Chess.com style) is read without Claude, in about 0.2 s:
+
+1. `board-finder.ts` finds the crossings where four squares meet and from them the perspective.
+2. `square-crops.ts` cuts out the 64 squares; `square-net.ts`, a small neural network (`model/squares.bin`), says how likely every piece is on each, and whether the square is yellow (last move).
+3. `board-guess.ts` and `Game.look` in `chess.ts` compare that with the legal moves. If the thread is lost, the board itself tells where the game stands: from one photo if every square is beyond doubt, otherwise from two that agree.
+
+The network was trained on generated photos of random positions; neither they nor the original photos are part of this repository.
+Other boards (wood, other colours): after two photos without a green board, Claude reads them.
+`chess-photos.cmd` keeps photos that could not be read (at most 50, only on this PC); deleting the folder it names switches that off.
+Meant for training and games with friends who know about it – not for tournaments or rated games.

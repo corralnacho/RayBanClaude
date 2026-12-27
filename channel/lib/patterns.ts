@@ -164,3 +164,7 @@ export const ENGINE_SCORE = /\bscore (cp|mate) (-?\d+)/
 // Everything that does not belong in the name of a notes folder or file (is removed). Matches: "../x:y" → "xy"; rejects: "Historia 5to" (stays unchanged).
 // https://regex101.com/?flavor=javascript&regex=%5B%5E%5Cp%7BL%7D%5Cp%7BN%7D%20_-%5D&flags=gum&testString=..%2Fx%3Ay%0AHistoria%205to
 export const NOTE_NAME_DISALLOWED = /[^\p{L}\p{N} _-]/gu
+
+// Name of a kept chess photo. Matches: "ajedrez-2026-12-27T03-42-10-000Z-blurred.jpg"; rejects: "familia.jpg", "ajedrez.jpg".
+// https://regex101.com/?flavor=javascript&regex=%5Eajedrez-%5B%5CdT-%5D%2BZ-%5B%5Cw%20-%5D%2B%5C.jpg%24&flags=m&testString=ajedrez-2026-12-27T03-42-10-000Z-blurred.jpg%0Afamilia.jpg%0Aajedrez.jpg
+export const CHESS_PHOTO_NAME = /^ajedrez-[\dT-]+Z-[\w -]+\.jpg$/

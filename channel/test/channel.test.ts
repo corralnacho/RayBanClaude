@@ -10,6 +10,7 @@ import { join } from 'path'
 import type { Subprocess } from 'bun'
 import { Chess } from 'chess.js'
 import { viewRows } from '../lib/chess.ts'
+import { CHESS_PHOTOS_FOLDER } from '../lib/constants.ts'
 import type { Side } from '../lib/chess.ts'
 import { boardPhoto } from './board-photo.ts'
 
@@ -601,16 +602,33 @@ describe('Chess', () => {
     return game.fen()
   }
 
-  /** The app uploads a picture, Claude reads it, the app gets the answer to exactly this picture. */
-  async function look(fen: string | null, bottom: Side): Promise<Record<string, unknown>> {
-    chess.shots++
-    const id = `chess-${chess.shots}`
+  async function shoot(id: string, photo: Uint8Array): Promise<void> {
     const form = new FormData()
     form.set('id', id)
     form.set('chess', '1')
     form.set('source', 'rayban')
-    form.set('image', new Blob([FAKE_JPEG], { type: 'image/jpeg' }), 'photo.jpg')
+    form.set('image', new Blob([photo], { type: 'image/jpeg' }), 'photo.jpg')
     expect((await authed('/upload', { method: 'POST', body: form })).status).toBe(HTTP_ACCEPTED)
+  }
+  const answer = (id: string): Promise<Record<string, unknown>> => waitFor(() => chess.inbox.find(m => m.type === 'chess' && m.frame === id), `answer to ${id}`)
+  const wentToClaude = (id: string): boolean => received.some(m => (m.params?.meta as Record<string, string> | undefined)?.message_id === id)
+
+  /** A wooden board: this PC looks for a green one twice, then leaves the game to Claude. */
+  async function handOver(): Promise<void> {
+    chess.shots += 2
+    const ids = [`chess-${chess.shots - 1}`, `chess-${chess.shots}`]
+    await shoot(ids[0] ?? '', FAKE_JPEG)
+    expect(await answer(ids[0] ?? '')).toMatchObject({ event: 'look', again: true })
+    await shoot(ids[1] ?? '', FAKE_JPEG)
+    expect(await answer(ids[1] ?? '')).toMatchObject({ event: 'look', again: true })
+    expect(ids.some(wentToClaude)).toBe(false)
+  }
+
+  /** The app uploads a picture, Claude reads it, the app gets the answer to exactly this picture. */
+  async function look(fen: string | null, bottom: Side): Promise<Record<string, unknown>> {
+    chess.shots++
+    const id = `chess-${chess.shots}`
+    await shoot(id, FAKE_JPEG)
     const params = await notification('notifications/claude/channel', p => (p.meta as Record<string, string>)?.message_id === id)
     expect(String(params.content)).toContain('call chess_board once')
     const path = (params.meta as Record<string, string>).file_path
@@ -627,6 +645,7 @@ describe('Chess', () => {
     chess.inbox = inbox
     ws.send(JSON.stringify({ type: 'chess_start', color: 'b' }))
     await waitFor(() => events('started')[0], 'started')
+    await handOver()
     // White has not moved yet: nothing to say
     expect((await look(fenAfter(), 'b')).say).toBeUndefined()
     const move = await look(fenAfter('e4'), 'b')
@@ -640,20 +659,11 @@ describe('Chess', () => {
     ws.close()
   })
 
-  test('reads a board on a screen without Claude, and asks Claude only when it stays unclear', async () => {
+  test('plays on a screen board without ever asking Claude, whatever the photos look like', async () => {
     const { ws, inbox } = await openSocket()
     chess.inbox = inbox
     ws.send(JSON.stringify({ type: 'chess_start', color: 'w' }))
     await waitFor(() => events('started')[0], 'started')
-    const shoot = async (id: string, photo: Uint8Array): Promise<void> => {
-      const form = new FormData()
-      form.set('id', id)
-      form.set('chess', '1')
-      form.set('image', new Blob([photo], { type: 'image/jpeg' }), 'photo.jpg')
-      expect((await authed('/upload', { method: 'POST', body: form })).status).toBe(HTTP_ACCEPTED)
-    }
-    const answer = (id: string): Promise<Record<string, unknown>> => waitFor(() => inbox.find(m => m.type === 'chess' && m.frame === id), `answer to ${id}`)
-    const wentToClaude = (id: string): boolean => received.some(m => (m.params?.meta as Record<string, string> | undefined)?.message_id === id)
 
     await shoot('pc-1', boardPhoto(fenAfter(), 'w'))
     expect((await answer('pc-1')).event).toBe('move')
@@ -661,20 +671,32 @@ describe('Chess', () => {
     expect((await answer('pc-2')).your_turn).toBe(false)
     await shoot('pc-3', boardPhoto(fenAfter('e4', 'e5'), 'w'))
     expect((await answer('pc-3')).event).toBe('move')
-    expect(['pc-1', 'pc-2', 'pc-3'].some(wentToClaude)).toBe(false)
 
-    // Far too many moves at once: two more photos, then Claude reads which pieces are there
-    const later = fenAfter('e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Ba4', 'Nf6', 'O-O', 'Be7')
-    await shoot('pc-4', boardPhoto(later, 'w'))
+    // Not switched on: nothing is kept
+    const kept = join(saveFolder, CHESS_PHOTOS_FOLDER)
+    await shoot('pc-4', FAKE_JPEG)
     expect(await answer('pc-4')).toMatchObject({ event: 'look', again: true })
-    await shoot('pc-5', boardPhoto(later, 'w'))
-    expect(await answer('pc-5')).toMatchObject({ event: 'look', again: true })
-    await shoot('pc-6', boardPhoto(later, 'w'))
-    await waitFor(() => wentToClaude('pc-6') || undefined, 'question to Claude')
-    expect(['pc-4', 'pc-5'].some(wentToClaude)).toBe(false)
+    expect(existsSync(kept)).toBe(false)
+    mkdirSync(kept, { recursive: true })
+    await shoot('pc-5', FAKE_JPEG)
+    expect((await answer('pc-5')).say).toBeUndefined()
+    await shoot('pc-6', FAKE_JPEG)
+    expect((await answer('pc-6')).say).toBe('No veo bien el tablero.')
+    expect(readdirSync(kept)).toHaveLength(2)
+
+    // Ten moves were missed: the board itself tells where the game stands. c8 to e6 was the last move.
+    const later = fenAfter('e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Ba4', 'd6', 'O-O', 'Be6')
+    await shoot('pc-7', boardPhoto(later, 'w', { marked: [2, 20] }))
+    await answer('pc-7')
+    await shoot('pc-8', boardPhoto(later, 'w', { marked: [2, 20] }))
+    await answer('pc-8')
+    expect(inbox.findLast(m => m.type === 'chess' && m.event === 'move')).toMatchObject({ your_turn: true, rows: viewRows(later, 'w') })
+
+    expect(Array.from({ length: 8 }, (_, i) => `pc-${i + 1}`).some(wentToClaude)).toBe(false)
     ws.send(JSON.stringify({ type: 'chess_stop' }))
     ws.send(JSON.stringify({ type: 'chess_start', color: 'b' }))
     await waitFor(() => events('started')[1], 'started again')
+    await handOver()
     ws.close()
   }, PHOTO_TEST_TIMEOUT_MS)
 
@@ -693,6 +715,7 @@ describe('Chess', () => {
     chess.inbox = inbox
     ws.send(JSON.stringify({ type: 'chess_start', color: 'b' }))
     await waitFor(() => events('started')[0], 'started')
+    await handOver()
     const line = ['e4', 'e5', 'Bc4', 'Nc6', 'Qh5', 'Nf6', 'Qxf7#']
     await look(fenAfter(...line.slice(0, 1)), 'b')
     await look(fenAfter(...line.slice(0, 3)), 'b')

@@ -2,7 +2,7 @@
  * Central constants of the channel server (limits, times, HTTP status codes).
  */
 
-export const VERSION = '2.5.0'
+export const VERSION = '2.6.0'
 export const SERVER_NAME = 'raybanclaude'
 
 // ── Units ──────────────────────────────────────────────────────────────
@@ -128,9 +128,33 @@ export const MATE_CENTIPAWNS = 10_000
 export const CHESS_MOVE_TIME_MS = 400
 /** Per possible reply while the opponent is thinking */
 export const CHESS_PONDER_TIME_MS = 200
-/** Photos this PC could not make sense of in a row before Claude reads one – only on a board it could read before */
+/** Photos in which this PC finds no board, at the start of a game, before Claude looks (it may be a wooden one) */
 export const CHESS_LOCAL_TRIES = 2
+/** How clearly a square has to show one piece when the position is read without knowing the game */
+export const CHESS_SURE = 0.8
+/** … if one photo alone is to be enough */
+export const CHESS_BEYOND_DOUBT = 0.95
+/** … if two photos were put together: they have to agree everywhere */
+export const CHESS_SURE_TWICE = 0.98
+/** Probability from which a square counts as marked yellow */
+export const CHESS_MARKED = 0.6
+/** Photos in a row whose yellow squares speak against the assumed turn before it is corrected */
+export const CHESS_MARK_LOOKS = 2
+/** Logarithm of a probability: nothing counts as less likely than this, so one odd square cannot rule out a position by itself */
+export const CHESS_LEAST_LIKELY = -8
+/** How much of a photo may stay unexplained by a position (0 = nothing), and how much worse every other position has to be */
+export const CHESS_MAX_DOUBT = 6
+export const CHESS_MIN_LEAD = 3
+/** … on each square a move changed */
+export const CHESS_MAX_MOVE_DOUBT = 2
+/** … in the newer photo alone, when two were put together. Less than one square that clearly shows something else (CHESS_LEAST_LIKELY). */
+export const CHESS_WITNESS_DOUBT = 7
+/** Explained this well, no longer line has to be looked for */
+export const CHESS_CLEAR_DOUBT = 1
 export const CHESS_REVIEW_TIME_MS = 150
+/** Only if the user switched it on (chess-photos.cmd): photos this PC could not read, the oldest go first */
+export const CHESS_PHOTOS_FOLDER = 'Ajedrez'
+export const CHESS_PHOTOS_MAX = 50
 /** Squares Claude may misread before a picture stops counting as "this position" */
 export const CHESS_MAX_MISREAD = 2
 /** After a lost thread: pictures without a change until it counts as the user's turn */

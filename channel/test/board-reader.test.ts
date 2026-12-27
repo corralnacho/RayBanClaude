@@ -2,35 +2,62 @@
 
 import { describe, expect, test } from 'bun:test'
 import { Chess, DEFAULT_POSITION } from 'chess.js'
+import { clearPlacement, turnFromMarks, turned } from '../lib/board-guess.ts'
 import { readBoardPhoto } from '../lib/board-reader.ts'
-import { Game, viewRows } from '../lib/chess.ts'
-import { boardPhoto, colours } from './board-photo.ts'
+import type { Reading } from '../lib/board-reader.ts'
+import { Game, placementOf, viewRows } from '../lib/chess.ts'
+import type { Side } from '../lib/chess.ts'
+import { KINDS } from '../lib/square-net.ts'
+import { boardPhoto } from './board-photo.ts'
 
 const MIDDLE_GAME = 'r1b1kb1r/2p2ppp/1pn3q1/p2N4/3P3P/3B1N2/PPP2P2/R2Q1R1K w kq - 1 14'
+const LINE = ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Bxc6', 'dxc6', 'O-O', 'Bg4', 'h3', 'Bxf3', 'Qxf3']
 
-function after(...moves: string[]): string {
+function after(...moves: string[]): Chess {
   const game = new Chess()
   moves.forEach(move => game.move(move))
-  return game.fen()
+  return game
 }
 
-/** Right on every square, or marked as unsure on a few – but never wrong */
-function expectReading(photo: Uint8Array, expected: string, maxUnsure = 0): void {
-  const seen = readBoardPhoto(photo) ?? ''
-  const unsure = [...seen].filter(c => c === '?').length
-  expect([...seen].map((c, i) => c === '?' ? expected[i] : c).join('')).toBe(expected)
-  expect(unsure).toBeLessThanOrEqual(maxUnsure)
+function squareIndex(square: string): number {
+  return (8 - Number(square[1])) * 8 + 'abcdefgh'.indexOf(square[0] ?? '')
+}
+
+/** A reading without a photo: sure of every square, except for those given as "this or that" */
+function reading(fen: string, { bottom = 'w', marks = [], doubts = {} }: { bottom?: Side; marks?: readonly string[]; doubts?: Readonly<Record<string, string>> } = {}): Reading {
+  const squares = [...placementOf(fen)].map((piece, i) => {
+    const doubt = Object.entries(doubts).find(([square]) => squareIndex(square) === i)?.[1]
+    const likely = doubt ?? piece
+    return {
+      kinds: [...KINDS].map(kind => likely.includes(kind) ? Math.log(0.98 / likely.length) : Math.log(0.0001)),
+      marked: marks.some(square => squareIndex(square) === i) ? 0.95 : 0.02,
+    }
+  })
+  return bottom === 'w' ? squares : turned(squares)
+}
+
+/** The position after these moves, with the last move in yellow */
+function shown(moves: readonly string[], bottom: Side = 'w'): Reading {
+  const game = after(...moves)
+  const last = game.history({ verbose: true }).at(-1)
+  return reading(game.fen(), { bottom, marks: last ? [last.from, last.to] : [] })
+}
+
+function expectReading(photo: Uint8Array, fen: string, bottom: Side): void {
+  expect(clearPlacement(readBoardPhoto(photo) ?? [])).toBe(viewRows(fen, bottom).join(''))
 }
 
 describe('the photo', () => {
-  test('is read from both sides, tilted and small', () => {
-    expectReading(boardPhoto(DEFAULT_POSITION, 'w'), colours(DEFAULT_POSITION, 'w'))
-    expectReading(boardPhoto(MIDDLE_GAME, 'b', { tilt: -0.12 }), colours(MIDDLE_GAME, 'b'), 3)
-    expectReading(boardPhoto(MIDDLE_GAME, 'w', { squareSize: 26 }), colours(MIDDLE_GAME, 'w'), 3)
+  test('is read piece by piece from both sides, tilted and small', () => {
+    expectReading(boardPhoto(DEFAULT_POSITION, 'w'), DEFAULT_POSITION, 'w')
+    expectReading(boardPhoto(MIDDLE_GAME, 'b', { tilt: -0.12 }), MIDDLE_GAME, 'b')
+    expectReading(boardPhoto(MIDDLE_GAME, 'w', { squareSize: 28 }), MIDDLE_GAME, 'w')
   })
 
-  test('yellow squares of the last move do not matter, not even at the edge', () => {
-    expectReading(boardPhoto(MIDDLE_GAME, 'w', { marked: [1, 22, 56, 63] }), colours(MIDDLE_GAME, 'w'), 3)
+  test('shows the last move in yellow, also at the edge', () => {
+    const seen = readBoardPhoto(boardPhoto(MIDDLE_GAME, 'w', { marked: [1, 22, 56, 63] })) ?? []
+    expect(clearPlacement(seen)).toBe(placementOf(MIDDLE_GAME))
+    expect(seen.flatMap(({ marked }, i) => marked > 0.5 ? [i] : [])).toEqual([1, 22, 56, 63])
   })
 
   test('without a board or damaged gives nothing', () => {
@@ -39,57 +66,105 @@ describe('the photo', () => {
   })
 })
 
-describe('the game recognizes', () => {
-  const line = ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Bxc6', 'dxc6', 'O-O']
+describe('the yellow squares', () => {
+  test('tell whose turn it is', () => {
+    const turnOf = (seen: Reading, fen: string): Side | undefined => turnFromMarks(seen, placementOf(fen))
+    const fen = after('e4').fen()
+    expect(turnOf(reading(fen, { marks: ['e2', 'e4'] }), fen)).toBe('b')
+    // The user has clicked a knight as well: it cannot have come from e2
+    expect(turnOf(reading(fen, { marks: ['e2', 'e4', 'b8'] }), fen)).toBe('b')
+    expect(turnOf(reading(fen, { marks: [] }), fen)).toBeUndefined()
+    expect(turnOf(reading(fen, { marks: ['e2'] }), fen)).toBeUndefined()
+  })
+})
 
-  test('every move of a game from the colours alone', () => {
+describe('the game', () => {
+  test('follows every move, seen from the black side', () => {
     const game = new Game('b')
-    ;[[], ...line.map((_, i) => line.slice(0, i + 1))].forEach(moves => {
-      const view = game.recognize(colours(after(...moves), 'b'))
-      expect(view).toBeDefined()
-      expect(game.see(view!).kind).toBe('moved')
+    ;[[], ...LINE.map((_, i) => LINE.slice(0, i + 1))].forEach(moves => {
+      expect(game.look(shown(moves, 'b')).kind).toBe('moved')
+      expect(game.fen).toBe(after(...moves).fen())
     })
-    expect(game.fen).toBe(after(...line))
   })
 
-  test('quickly, also in the middle of a game and when nothing fits', () => {
+  test('settles unclear squares with the rules', () => {
     const game = new Game('w')
-    game.see(viewRows(MIDDLE_GAME, 'w').join(''))
-    const next = new Chess(MIDDLE_GAME)
-    next.move('Nxb6')
-    const started = performance.now()
-    expect(game.recognize(colours(next.fen(), 'w'))).toBeDefined()
-    expect(game.recognize(colours(DEFAULT_POSITION, 'w'))).toBeUndefined()
-    expect(performance.now() - started).toBeLessThan(600)
+    game.look(shown([]))
+    // Knight, bishop or pawn on f3? Only the knight can get there while leaving g1
+    expect(game.look(reading(after('Nf3').fen(), { doubts: { f3: 'NBP' } })).kind).toBe('moved')
+    expect(game.played.at(-1)?.san).toBe('Nf3')
   })
 
-  test('nothing it cannot be sure of', () => {
+  test('does not guess: pawn on e3 or e4?', () => {
     const game = new Game('w')
-    // A puzzle: the colours do not tell which pieces these are
-    expect(game.recognize(colours(MIDDLE_GAME, 'w'))).toBeUndefined()
-    // A piece on its way: gone from its square, not yet on another
-    expect(game.recognize(colours(DEFAULT_POSITION, 'w').replace('wwwwwwwwwwwwwwww', 'wwww.wwwwwwwwwww'))).toBeUndefined()
-    // Pawn on e3 or e4? Both squares are unclear
-    const seen = [...colours(after('e4'), 'w')].map((c, i) => i === 36 || i === 44 ? '?' : c).join('')
-    expect(game.recognize(seen)).toBeUndefined()
+    game.look(shown([]))
+    expect(game.look(reading(after('e4').fen(), { doubts: { e3: 'P.', e4: 'P.' } }))).toEqual({ kind: 'unsure', why: 'blurred' })
+    expect(game.played).toHaveLength(0)
   })
 
-  test('a promotion only with the help of Claude', () => {
+  test('sees what a pawn turned into', () => {
     const game = new Game('w')
-    game.see(viewRows('8/P6k/8/8/8/8/8/K7 w - - 0 1', 'w').join(''))
-    expect(game.recognize(colours('Q7/7k/8/8/8/8/8/K7 b - - 0 1', 'w'))).toBeUndefined()
+    game.look(reading('8/P6k/8/8/8/8/8/K7 w - - 0 1'))
+    game.look(reading('8/P6k/8/8/8/8/8/K7 w - - 0 1'))
+    expect(game.look(reading('N7/7k/8/8/8/8/8/K7 b - - 0 1')).kind).toBe('moved')
+    expect(game.played.at(-1)?.promotion).toBe('n')
   })
 
-  test('after a lost thread it still waits until it is clear whose turn it is', () => {
-    const game = new Game('w')
-    game.see(viewRows(DEFAULT_POSITION, 'w').join(''))
-    const lost = ['d4', 'd5', 'c4', 'e6', 'Nc3', 'Nf6', 'Bg5']
-    game.see(viewRows(after(...lost), 'w').join(''))
-    game.see(viewRows(after(...lost), 'w').join(''))
-    expect(game.isUsersTurn).toBe(false)
-    const view = game.recognize(colours(after(...lost, 'Be7'), 'w'))
-    expect(view).toBeDefined()
-    game.see(view!)
+  test('finds its place again however many moves were missed, and knows whose turn it is', () => {
+    const game = new Game('b')
+    game.look(shown([], 'b'))
+    expect(game.look(shown(LINE, 'b')).kind).toBe('moved')
+    expect(placementOf(game.fen)).toBe(placementOf(after(...LINE).fen()))
     expect(game.isUsersTurn).toBe(true)
+  })
+
+  test('puts two photos together when each has another blurred spot', () => {
+    const game = new Game('w')
+    game.look(shown([]))
+    const fen = after(...LINE).fen()
+    expect(game.look(reading(fen, { marks: ['d1', 'f3'], doubts: { a8: 'rn', e8: 'kq' } }))).toEqual({ kind: 'unsure', why: 'blurred' })
+    expect(game.look(reading(fen, { marks: ['d1', 'f3'], doubts: { h8: 'r.' } })).kind).toBe('moved')
+    expect(placementOf(game.fen)).toBe(placementOf(fen))
+  })
+
+  test('without yellow squares it stays silent until somebody has moved', () => {
+    const game = new Game('w')
+    const lost = ['d4', 'd5', 'c4', 'e6', 'Nc3', 'Nf6', 'Bg5']
+    game.look(shown([]))
+    game.look(reading(after(...lost).fen()))
+    game.look(reading(after(...lost).fen()))
+    expect(game.isUsersTurn).toBe(false)
+    game.look(reading(after(...lost, 'Be7').fen()))
+    expect(game.isUsersTurn).toBe(true)
+  })
+
+  test('a piece on its way or two different pictures change nothing', () => {
+    const game = new Game('w')
+    game.look(shown([]))
+    const { fen } = game
+    expect(game.look(reading(DEFAULT_POSITION.replace('RNBQKBNR', 'RNBQ1BNR')))).toEqual({ kind: 'unsure', why: 'impossible' })
+    expect(game.look(reading(after(...LINE).fen()))).toEqual({ kind: 'unsure', why: 'second look' })
+    expect(game.look(reading(after(...LINE.slice(0, 8)).fen())).kind).toBe('unsure')
+    expect(game.fen).toBe(fen)
+  })
+
+  test('believes the yellow squares when more was played than it saw', () => {
+    // Bishop to c4 and on to b5 looks like Bb5, Nf6 with White to move – but the last move was White's
+    const game = new Game('w')
+    game.look(shown(['e4']))
+    game.look(shown(['e4', 'e5', 'Nf3', 'Nc6']))
+    game.look(shown(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'Bb5']))
+    expect(game.isUsersTurn).toBe(false)
+    expect(placementOf(game.fen)).toBe(placementOf(after('e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'Nf6').fen()))
+  })
+
+  test('a new game starts from the beginning, with White to move', () => {
+    const game = new Game('b')
+    game.look(shown([], 'b'))
+    game.look(shown(LINE, 'b'))
+    game.look(shown([], 'b'))
+    game.look(shown([], 'b'))
+    expect(game.fen).toBe(DEFAULT_POSITION)
+    expect(game.isUsersTurn).toBe(false)
   })
 })

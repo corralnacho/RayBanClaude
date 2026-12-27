@@ -43,7 +43,9 @@ import {
   fenFromPlacement, fromView, Game, gameOverText, isReadable, isSide, moveFromUci, parseRows, reviewText, spokenMove, viewRows, worstMoves,
   writtenMove,
 } from './lib/chess.ts'
-import type { Side } from './lib/chess.ts'
+import type { Doubt, Side } from './lib/chess.ts'
+import { unclearSquares } from './lib/board-guess.ts'
+import { keepUnread } from './lib/chess-photos.ts'
 import { evaluate, stopEngine } from './lib/engine.ts'
 import { bestMove, ponder, stopPondering } from './lib/ponder.ts'
 import { readBoardPhoto } from './lib/board-reader.ts'
@@ -479,7 +481,7 @@ function watchPrompt(): string {
 }
 
 // ── Chess: following a game ───────────────────────────────────────────────────
-const chess = { game: undefined as Game | undefined, frameId: '', blind: 0, isPressed: false, localMisses: 0, hasReadLocally: false, receivedAt: 0 }
+const chess = { game: undefined as Game | undefined, frameId: '', blind: 0, isPressed: false, localMisses: 0, reader: 'unknown' as 'unknown' | 'pc' | 'claude', receivedAt: 0 }
 
 function chessEvent(wire: ChessWire): void {
   const message = { type: 'chess', ...wire } as const
@@ -505,7 +507,7 @@ function startChess(rawSide: unknown): void {
   chess.game = game
   chess.blind = 0
   chess.localMisses = 0
-  chess.hasReadLocally = false
+  chess.reader = 'unknown'
   stopPondering()
   chessEvent({ event: 'started', ...chessBoard(game) })
   log(`♟ Chess started, the user plays ${user === 'w' ? 'white' : 'black'}`)
@@ -547,35 +549,67 @@ async function applyReading(game: Game, view: string | undefined, frame: string 
   return chessMoved(game, frame)
 }
 
-function logReading(reader: string): void {
+function logReading(reader: string, problem = ''): void {
   const seconds = ((Date.now() - chess.receivedAt) / C.MS_PER_SECOND).toFixed(1)
-  logActivity({ direction: 'out', source: 'chess', text: `♟ Board read by ${reader} in ${seconds} s` })
+  logActivity({ direction: 'out', source: 'chess', text: problem ? `♟ ${reader}: ${problem} (${seconds} s)` : `♟ ${reader}: tablero leído en ${seconds} s` })
+}
+
+/** For the user: on the screen of the app, and on the dashboard */
+const CHESS_PROBLEMS = {
+  'no board': 'No encontré el tablero, miro de nuevo…',
+  blurred: 'La foto no salió clara, miro de nuevo…',
+  impossible: 'Había una pieza en movimiento, miro de nuevo…',
+  'second look': 'Perdí el hilo: confirmo la posición con otra foto…',
+} as const satisfies Record<Doubt | 'no board', string>
+
+/** The picture showed nothing usable: say why, keep it if the user wants that, and take another one right away. */
+function chessRetry(game: Game, path: string, why: Doubt | 'no board', detail = ''): void {
+  // The second look is part of the plan, not a failure
+  const isFailure = why !== 'second look'
+  if (isFailure) {
+    try {
+      keepUnread(loadConfig().saveFolder, path, why)
+    } catch (e) {
+      log(`Keeping a chess photo failed: ${errorText(e)}`)
+    }
+  }
+  logReading('PC', `${CHESS_PROBLEMS[why]}${detail}`)
+  chess.blind = isFailure ? chess.blind + 1 : 0
+  const speaks = isFailure && chess.blind % C.CHESS_BLIND_LIMIT === 0
+  chessEvent({ event: 'look', frame: clearChessFrame(), again: true, text: CHESS_PROBLEMS[why], say: speaks ? 'No veo bien el tablero.' : undefined, ...chessBoard(game) })
 }
 
 /**
- * Tries to read the picture on this PC: quicker than Claude and without using up the subscription.
- * false = Claude has to look at it (another kind of board, or this one stays unclear).
+ * Reads the picture on this PC: quicker than Claude and without using up the subscription. Once it has seen its kind of
+ * board (green and white, on a screen), Claude is not asked any more in this game.
+ * false = Claude has to look: another kind of board.
  */
 async function readOnThisPc(game: Game, id: string, path: string): Promise<boolean> {
-  const colours = readBoardPhoto(await Bun.file(path).bytes())
+  const reading = readBoardPhoto(await Bun.file(path).bytes())
   // Meanwhile the game was stopped or a newer picture came
   if (chess.game !== game || chess.frameId !== id) return true
-  const view = colours && game.recognize(colours)
-  if (view) {
-    chess.localMisses = 0
-    chess.hasReadLocally = true
-    logReading('this PC')
-    await applyReading(game, view, clearChessFrame())
+  if (!reading) {
+    if (chess.reader === 'claude') return false
+    chess.localMisses++
+    if (chess.reader === 'unknown' && chess.localMisses > C.CHESS_LOCAL_TRIES) {
+      chess.reader = 'claude'
+      chess.blind = 0
+      return false
+    }
+    chessRetry(game, path, 'no board')
     return true
   }
-  chess.localMisses++
-  if (chess.hasReadLocally && chess.localMisses <= C.CHESS_LOCAL_TRIES) {
-    // Often just a piece on its way or a blurred photo: another one costs less than asking Claude
-    chessEvent({ event: 'look', frame: clearChessFrame(), again: true, text: 'Miro de nuevo…', ...chessBoard(game) })
+  chess.reader = 'pc'
+  const step = game.look(reading, chess.isPressed)
+  if (step.kind === 'unsure') {
+    chessRetry(game, path, step.why ?? 'blurred', step.why === 'blurred' ? ` (${unclearSquares(reading)} casillas dudosas)` : '')
     return true
   }
-  chess.localMisses = 0
-  return false
+  logReading('PC')
+  chess.blind = 0
+  if (step.kind === 'same') chessEvent({ event: 'look', frame: clearChessFrame(), ...chessBoard(game) })
+  else await chessMoved(game, clearChessFrame())
+  return true
 }
 
 /** The board could not be read or fits nothing: look again, and say so only when it keeps happening. */
@@ -1230,7 +1264,8 @@ function deliver(msg: Inbound): void {
   if (msg.chess && msg.image && chess.game) {
     readOnThisPc(chess.game, msg.id, msg.image.path).then(isDone => isDone || askClaude(), (e: unknown) => {
       log(`Reading the board on this PC failed: ${errorText(e)}`)
-      askClaude()
+      if (chess.game && chess.reader === 'pc') chessBlind(chess.game, clearChessFrame())
+      else askClaude()
     })
   } else askClaude()
   broadcast({ type: 'ack', id: msg.id })
