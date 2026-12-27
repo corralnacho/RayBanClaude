@@ -4,7 +4,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { Chess, DEFAULT_POSITION } from 'chess.js'
 import { CHESS_MOVE_TIME_MS } from '../lib/constants.ts'
 import {
-  fenFromPlacement, Game, gameOverText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
+  fenFromPlacement, fullMove, Game, gameOverText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
 } from '../lib/chess.ts'
 import type { Side } from '../lib/chess.ts'
 import { evaluate, stopEngine } from '../lib/engine.ts'
@@ -97,15 +97,47 @@ describe('following a game', () => {
     expect(game.fen).toBe(after('e4', 'e5'))
   })
 
-  test('takes over a lost game after two equal looks and goes on', () => {
+  const LOST = ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6']
+  function lostGame(line: string[]): Game {
     const game = new Game('w')
     game.see(view(DEFAULT_POSITION, 'w'))
-    const later = after('e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6')
-    expect(game.see(view(later, 'w')).kind).toBe('unsure')
-    expect(game.see(view(later, 'w')).kind).toBe('moved')
+    expect(game.see(view(after(...line), 'w')).kind).toBe('unsure')
+    expect(game.see(view(after(...line), 'w')).kind).toBe('moved')
+    expect(placementOf(game.fen)).toBe(placementOf(after(...line)))
+    return game
+  }
+
+  test('after a lost thread it stays silent until the opponent has moved', () => {
+    const line = [...LOST, 'Ba4'] // the opponent's turn
+    const game = lostGame(line)
+    expect(game.isUsersTurn).toBe(false)
+    expect(game.see(view(after(...line), 'w')).kind).toBe('same')
+    expect(game.isUsersTurn).toBe(false)
+    expect(game.see(view(after(...line, 'Nf6'), 'w')).kind).toBe('moved')
     expect(game.isUsersTurn).toBe(true)
-    expect(placementOf(game.fen)).toBe(placementOf(later))
-    expect(game.see(view(after('e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Ba4'), 'w')).kind).toBe('moved')
+  })
+
+  test('after a lost thread the own move leaves the turn with the opponent', () => {
+    const game = lostGame(LOST)
+    expect(game.see(view(after(...LOST, 'Ba4'), 'w')).kind).toBe('moved')
+    expect(game.isUsersTurn).toBe(false)
+    game.see(view(after(...LOST, 'Ba4', 'Nf6'), 'w'))
+    expect(game.isUsersTurn).toBe(true)
+  })
+
+  test('after a lost thread it does not wait forever', () => {
+    const game = lostGame(LOST)
+    const looks = [1, 2, 3].map(() => game.see(view(after(...LOST), 'w')).kind)
+    expect(looks).toEqual(['same', 'same', 'moved'])
+    expect(game.isUsersTurn).toBe(true)
+  })
+
+  test('the button settles whose turn it is', () => {
+    const game = new Game('w')
+    game.see(view(DEFAULT_POSITION, 'w'))
+    game.see(view(after(...LOST), 'w'), true)
+    expect(game.see(view(after(...LOST), 'w'), true).kind).toBe('moved')
+    expect(game.isUsersTurn).toBe(true)
   })
 
   test('starts from a puzzle at once', () => {
@@ -128,11 +160,18 @@ describe('words', () => {
   const said = (fen: string, uci: string): string => spokenMove(moveFromUci(fen, uci)!)
 
   test('says only what moves and where to', () => {
-    expect(said(DEFAULT_POSITION, 'g1f3')).toBe('Caballo de ge uno a efe tres')
-    expect(said(DEFAULT_POSITION, 'd2d4')).toBe('Peón desde de dos a de cuatro')
-    expect(said(DEFAULT_POSITION, 'a2a4')).toBe('Peón de a dos hasta a cuatro')
+    expect(said(DEFAULT_POSITION, 'g1f3')).toBe('Caballo, efe tres')
+    expect(said(DEFAULT_POSITION, 'd2d4')).toBe('Peón, de cuatro')
+    // Two knights can go to d2, two rooks to a4
+    expect(said('4k3/8/8/8/8/5N2/8/1N2K3 w - - 0 1', 'b1d2')).toBe('Caballo, de be uno, a de dos')
+    expect(said('4k3/8/8/8/7R/8/8/R3K3 w - - 0 1', 'a1a4')).toBe('Torre, de a uno, hasta a cuatro')
     expect(said(after('e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'), 'e1g1')).toBe('Enroque corto')
-    expect(said('8/P6k/8/8/8/8/8/K7 w - - 0 1', 'a7a8q')).toBe('Peón de a siete hasta a ocho, y pedís dama')
+    expect(said('8/P6k/8/8/8/8/8/K7 w - - 0 1', 'a7a8q')).toBe('Peón, a ocho, pedís dama')
+  })
+
+  test('the review names both squares', () => {
+    expect(fullMove(moveFromUci(DEFAULT_POSITION, 'g1f3')!)).toBe('Caballo de ge uno a efe tres')
+    expect(fullMove(moveFromUci(DEFAULT_POSITION, 'd2d4')!)).toBe('Peón desde de dos a de cuatro')
   })
 
   test('knows how the game ended', () => {

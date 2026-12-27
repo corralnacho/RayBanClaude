@@ -262,7 +262,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
                 say: json["say"] as? String,
                 text: json["text"] as? String,
                 rows: json["rows"] as? [String],
-                isYourTurn: json["your_turn"] as? Bool
+                isYourTurn: json["your_turn"] as? Bool,
+                needsAnother: json["again"] as? Bool ?? false
             ))
         case "ack":
             if let id = json["id"] as? String {
@@ -411,6 +412,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
         var isWatch = false
         /// A picture for the chess game (no words from the user)
         var isChess = false
+        /// The user pressed the button because the opponent has moved
+        var isPressed = false
     }
 
     /// Sends over the WebSocket; large images via HTTP upload (avoids Base64 bloat).
@@ -440,6 +443,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
         if let reply = message.inReplyTo { payload["in_reply_to"] = reply }
         if message.isWatch { payload["watch"] = true }
         if message.isChess { payload["chess"] = true }
+        if message.isPressed { payload["pressed"] = true }
         return payload
     }
 
@@ -580,6 +584,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
         ]
         if let reply = message.inReplyTo { fields.append(("in_reply_to", reply)) }
         if message.isChess { fields.append(("chess", "1")) }
+        if message.isPressed { fields.append(("pressed", "1")) }
 
         var body = Data()
         for (key, value) in fields {

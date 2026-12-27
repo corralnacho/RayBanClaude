@@ -298,6 +298,23 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         return photo
     }
 
+    func clearLastPhoto() {
+        lastPhotoImage = nil
+    }
+
+    /// Sample photo in the size of the glasses, for screenshots
+    func showDemoPhoto() {
+        let size = CGSize(width: 3024, height: 4032)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        lastPhotoImage = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.systemOrange.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 512, y: 1016, width: 2000, height: 2000))
+        }
+    }
+
     /// True if the JPEG is (almost) completely black. Undecodable data counts as not black.
     private static func isNearlyBlack(_ data: Data) -> Bool {
         guard let cgImage = UIImage(data: data)?.cgImage else { return false }

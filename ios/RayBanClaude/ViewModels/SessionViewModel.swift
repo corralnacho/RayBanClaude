@@ -97,6 +97,8 @@ final class SessionViewModel: ObservableObject {
     private var isInVideoCall = false
     /// iOS may first ask "Open WhatsApp?" – the call only counts as over after the app was really left
     private var leftForVideoCall = false
+    /// Listening to the button kept the camera from working in this game – then rather pictures than the button
+    private var chessLeavesButtonAlone = false
     /// Claude's last answer, for "repetí"
     private var lastAnswer = ""
     /// After a voice sample the app does not listen for a follow-up
@@ -166,6 +168,7 @@ final class SessionViewModel: ObservableObject {
         memory.loadDemo(["Daughter is named Mia, birthday on May 3", "Drinks espresso without sugar", "Works as a heating engineer"])
         state = .standby
         if DemoMode.showChess { chess.showDemo() }
+        if DemoMode.showPhoto { rayBanManager.showDemoPhoto() }
     }
 
     // MARK: - Setup
@@ -182,7 +185,7 @@ final class SessionViewModel: ObservableObject {
         phoneActions.memory = config.memoryEnabled ? memory : nil
         cameraManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
         rayBanManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
-        rayBanManager.gesturesEnabled = config.glassesGestures
+        rayBanManager.gesturesEnabled = config.glassesGestures || (chess.isRunning && !chessLeavesButtonAlone)
     }
 
     private func setupBindings() {
@@ -475,7 +478,7 @@ final class SessionViewModel: ObservableObject {
 
     /// Back to the resting state – with the wake word, the app listens for "Hey Claude" again.
     func goIdle() {
-        guard !speechManager.isSpeaking else { return }
+        guard !speechManager.isSpeaking, !DemoMode.isActive else { return }
         // While a chess game is followed or WhatsApp has the glasses, the microphone stays off
         if canTalk && config.wakeWordEnabled && !chess.isRunning && !isInVideoCall {
             speechManager.enterStandby()
@@ -695,6 +698,8 @@ final class SessionViewModel: ObservableObject {
             speechManager.stopSpeaking()
             Chime.shared.play()
             startListening(noSpeechTimeout: gestureListenTimeout)
+        case .photo where chess.isRunning:
+            chess.press()
         case .photo:
             speechManager.stopSpeaking()
             rayBanManager.prepareCapture() // Wake the camera before the question goes out
@@ -867,14 +872,23 @@ final class SessionViewModel: ObservableObject {
             guard let photo = await self?.captureWithLimit() else { return nil }
             return PhotoScaler.shrink(photo)
         }
-        chess.sendPicture = { [weak self] id, picture in
+        chess.sendPicture = { [weak self] id, picture, isPressed in
             guard let self else { return }
             try await self.bridge.sendPhoto(.init(id: id, text: "", source: self.activeFrameSource, mode: self.modeManager.activeMode,
-                                                  image: picture, isChess: true))
+                                                  image: picture, isChess: true, isPressed: isPressed))
         }
         chess.sendStart = { [weak self] side in try await self?.bridge.sendChessStart(side: side.rawValue) }
         chess.sendStop = { [weak self] review in try await self?.bridge.sendChessStop(review: review) }
         chess.say = { [weak self] text in self?.sayChess(text) }
+        chess.sayMove = { [weak self] text in
+            self?.rayBanManager.finishCapture()
+            self?.speechManager.speakMove(text)
+        }
+        chess.onTrouble = { [weak self] in
+            guard let self, !self.chess.looksOnPress, !self.config.glassesGestures else { return }
+            self.chessLeavesButtonAlone = true
+            self.rayBanManager.gesturesEnabled = false
+        }
         chess.isBusy = { [weak self] in
             guard let self else { return false }
             return self.speechManager.isSpeaking || self.speechManager.listenMode == .command || self.isProcessing || self.awaitsConfirmation
@@ -889,7 +903,9 @@ final class SessionViewModel: ObservableObject {
         if isWatching { Task { await requestWatchingStop() } }
         setLive(false)
         speechManager.stopSpeaking()
-        chess.start(as: side)
+        chessLeavesButtonAlone = false
+        chess.start(as: side, looksOnPress: config.chessOnPress)
+        rayBanManager.gesturesEnabled = true // the button repeats the move or says that the opponent has moved
         AudioSessionManager.shared.setSpeaker(config.chessOnSpeaker)
         goIdle() // releases the microphone
     }
@@ -915,6 +931,7 @@ final class SessionViewModel: ObservableObject {
             while self?.speechManager.isSpeaking == true { try? await Task.sleep(nanoseconds: 300_000_000) }
             guard let self, !self.chess.isRunning else { return }
             AudioSessionManager.shared.setSpeaker(false)
+            self.rayBanManager.gesturesEnabled = self.config.glassesGestures
             if self.state != .disconnected, self.speechManager.listenMode == nil { self.goIdle() }
         }
     }

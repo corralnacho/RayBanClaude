@@ -628,7 +628,7 @@ describe('Chess', () => {
     expect((await look(fenAfter(), 'b')).say).toBeUndefined()
     const move = await look(fenAfter('e4'), 'b')
     expect(move.event).toBe('move')
-    expect(String(move.say)).toMatch(/^(Peón|Caballo) (de|desde) \S+ (siete|ocho) (a|hasta) \S+ (cinco|seis)$/) // eslint-disable-line ts-patterns/no-inline-regex
+    expect(String(move.say)).toMatch(/^(Peón|Caballo), \S+ (cinco|seis)$/) // eslint-disable-line ts-patterns/no-inline-regex
     // Own move played, then the same picture again: silence
     expect((await look(fenAfter('e4', 'e5'), 'b')).say).toBeUndefined()
     expect((await look(fenAfter('e4', 'e5'), 'b')).say).toBeUndefined()
@@ -674,7 +674,7 @@ describe('Chess', () => {
   test('chess_best_move answers a single question', async () => {
     const rows = viewRows('5r1k/6pp/8/8/8/8/6PP/5R1K b - - 0 1', 'b')
     const result = await rpc('tools/call', { name: 'chess_best_move', arguments: { rows, bottom: 'black' } })
-    expect(JSON.stringify(result)).toContain('Torre de efe ocho a efe uno.')
+    expect(JSON.stringify(result)).toContain('Torre, efe uno.')
     const wrong = await rpc('tools/call', { name: 'chess_best_move', arguments: { rows: Array(8).fill('........'), bottom: 'white' } })
     expect(wrong.isError).toBe(true)
   })

@@ -37,6 +37,8 @@ struct ClaudeConfig: Codable, Equatable {
     var videoCallNumber: String = ""
     /// Automatic chess: say the move through the iPhone speaker instead of the glasses
     var chessOnSpeaker: Bool = false
+    /// Automatic chess: look at the board only when the user presses the button
+    var chessOnPress: Bool = false
 
     static let normalVoiceRate = 0.5
     static let voiceRates = 0.36...0.62
@@ -67,7 +69,7 @@ struct ClaudeConfig: Codable, Equatable {
         case speechPauseThreshold, speechLanguage, autoListen, wakeWordEnabled
         case memoryEnabled, listenWhenLocked, keepScreenOn
         case glassesGestures
-        case followUpSeconds, voiceIdentifier, voiceRate, settingsVersion, videoCallNumber, chessOnSpeaker
+        case followUpSeconds, voiceIdentifier, voiceRate, settingsVersion, videoCallNumber, chessOnSpeaker, chessOnPress
     }
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
@@ -151,6 +153,7 @@ extension ClaudeConfig {
         voiceRate = try c.decodeIfPresent(Double.self, forKey: .voiceRate) ?? defaults.voiceRate
         videoCallNumber = try c.decodeIfPresent(String.self, forKey: .videoCallNumber) ?? defaults.videoCallNumber
         chessOnSpeaker = try c.decodeIfPresent(Bool.self, forKey: .chessOnSpeaker) ?? defaults.chessOnSpeaker
+        chessOnPress = try c.decodeIfPresent(Bool.self, forKey: .chessOnPress) ?? defaults.chessOnPress
         let version = try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 1
         if version < Self.currentVersion, speechPauseThreshold == Self.oldSpeechPause {
             speechPauseThreshold = defaults.speechPauseThreshold
@@ -178,5 +181,6 @@ extension ClaudeConfig {
         try c.encode(voiceRate, forKey: .voiceRate)
         try c.encode(videoCallNumber, forKey: .videoCallNumber)
         try c.encode(chessOnSpeaker, forKey: .chessOnSpeaker)
+        try c.encode(chessOnPress, forKey: .chessOnPress)
     }
 }

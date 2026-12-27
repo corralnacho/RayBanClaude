@@ -110,6 +110,9 @@ struct ContentView: View {
             if viewModel.modeManager.activeMode.id == VisionMode.chess.id || viewModel.chess.isRunning {
                 chessButton.padding(.horizontal, 16).padding(.top, 8)
             }
+            if viewModel.activeFrameSource == .rayBan {
+                PhotoCloseButton(rayBanManager: viewModel.rayBanManager).padding(.horizontal, 16).padding(.top, 8)
+            }
             if showQuickActions {
                 quickActionBar.padding(.top, 6).transition(.opacity)
             }
@@ -213,7 +216,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var cameraLayer: some View {
-        if DemoMode.isActive {
+        if DemoMode.isActive && !DemoMode.showPhoto {
             DemoSceneView()
         } else if viewModel.activeFrameSource == .iPhone {
             CameraPreviewView(session: viewModel.cameraManager.captureSession)
@@ -915,6 +918,24 @@ struct RayBanLayer: View {
     }
 }
 
+/// Removes the last photo from the background
+struct PhotoCloseButton: View {
+    @ObservedObject var rayBanManager: RayBanManager
+
+    var body: some View {
+        if rayBanManager.lastPhotoImage != nil {
+            HStack {
+                Spacer()
+                Button { rayBanManager.clearLastPhoto() } label: {
+                    Label("Sacar foto", systemImage: "xmark")
+                }
+                .buttonStyle(HUDButtonStyle(color: .hudInk))
+                .background(Color.hudBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
+            }
+        }
+    }
+}
+
 struct BatteryBadge: View {
     @ObservedObject var rayBanManager: RayBanManager
 
@@ -943,6 +964,12 @@ struct RayBanVideoView: UIViewRepresentable {
     /// which created a task per screen frame).
     func updateUIView(_ uiView: UIImageView, context: Context) {
         uiView.image = rayBanManager.latestImage ?? rayBanManager.lastPhotoImage
+    }
+
+    /// Always exactly the space that is there. By default the view would become as large as the photo
+    /// (1440 points and more) and push all buttons off the screen.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
     }
 }
 

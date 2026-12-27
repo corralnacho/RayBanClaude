@@ -241,6 +241,8 @@ interface ChessWire {
   /** Board as followed here, seen from the user's side */
   readonly rows?: readonly string[]
   readonly your_turn?: boolean
+  /** The picture was no use: take another one right away */
+  readonly again?: boolean
 }
 
 type WireOut =
@@ -280,6 +282,8 @@ interface Inbound {
   readonly watch?: boolean
   /** Picture for the chess game the app is following (nothing the user said) */
   readonly chess?: boolean
+  /** The user pressed the button because the opponent has moved (chess) */
+  readonly pressed?: boolean
 }
 
 type Timer = ReturnType<typeof setTimeout>
@@ -473,7 +477,7 @@ function watchPrompt(): string {
 }
 
 // ── Chess: following a game ───────────────────────────────────────────────────
-const chess = { game: undefined as Game | undefined, frameId: '', blind: 0 }
+const chess = { game: undefined as Game | undefined, frameId: '', blind: 0, isPressed: false }
 
 function chessEvent(wire: ChessWire): void {
   const message = { type: 'chess', ...wire } as const
@@ -532,7 +536,7 @@ function chessPrompt(game: Game): string {
 function chessBlind(game: Game, frame: string | undefined): void {
   chess.blind++
   const speaks = chess.blind % C.CHESS_BLIND_LIMIT === 0
-  chessEvent({ event: 'look', frame, text: 'No veo bien el tablero', say: speaks ? 'No veo el tablero.' : undefined, ...chessBoard(game) })
+  chessEvent({ event: 'look', frame, again: true, text: 'No veo bien el tablero', say: speaks ? 'No veo el tablero.' : undefined, ...chessBoard(game) })
 }
 
 /** Something changed on the board: the end of the game, the user's next move, or simply the opponent's turn. */
@@ -543,7 +547,8 @@ async function chessMoved(game: Game, frame: string | undefined): Promise<void> 
   const { fen } = game
   const move = moveFromUci(fen, (await evaluate(fen, C.CHESS_MOVE_TIME_MS)).best)
   // Stopped or restarted while the engine was thinking: a late move would only confuse
-  if (!move || chess.game !== game || game.fen !== fen) return
+  if (chess.game !== game || game.fen !== fen) return
+  if (!move) return chessEvent({ event: 'look', frame, ...chessBoard(game) })
   game.suggested = move.lan
   chessEvent({ event: 'move', frame, say: spokenMove(move), text: writtenMove(move), ...chessBoard(game) })
 }
@@ -962,7 +967,7 @@ const TOOL_HANDLERS: Readonly<Record<string, (args: ToolArgs) => Promise<ToolRes
     const view = args.visible === true ? parseRows(args.rows) : undefined
     if (args.visible === true && !view) throw new Error(ROWS_ERROR)
     const frame = clearChessFrame()
-    const step = view && isReadable(view) ? game.see(view) : undefined
+    const step = view && isReadable(view) ? game.see(view, chess.isPressed) : undefined
     if (!step || step.kind === 'unsure') {
       chessBlind(game, frame)
       return textResult(DONE_SILENTLY)
@@ -1173,6 +1178,7 @@ function deliver(msg: Inbound): void {
   if (msg.chess) {
     clearChessFrame()
     chess.frameId = msg.id
+    chess.isPressed = !!msg.pressed
   }
   void mcp.notification({ method: 'notifications/claude/channel', params: { content, meta } })
   broadcast({ type: 'ack', id: msg.id })
@@ -1211,6 +1217,7 @@ function buildInbound(get: (key: string) => unknown, image: Inbound['image'], is
     image,
     watch: isWatch || undefined,
     chess: isChess || undefined,
+    pressed: (isChess && (get('pressed') === ENABLED || get('pressed') === true)) || undefined,
   }
 }
 

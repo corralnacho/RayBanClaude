@@ -9,7 +9,7 @@
 import { Chess, DEFAULT_POSITION, validateFen } from 'chess.js'
 import type { Move } from 'chess.js'
 import {
-  BOARD_SIDE, CHESS_LONG_LINE, CHESS_MAX_MISREAD, CHESS_MAX_UNKNOWN, CHESS_MIN_LOSS, CHESS_SCORE_CAP, CHESS_WORST_MOVES,
+  BOARD_SIDE, CHESS_LONG_LINE, CHESS_MAX_MISREAD, CHESS_MAX_UNKNOWN, CHESS_MIN_LOSS, CHESS_PATIENCE, CHESS_SCORE_CAP, CHESS_WORST_MOVES,
 } from './constants.ts'
 import { BOARD_ROW, DOT_RUN, EMPTY_RUN } from './patterns.ts'
 
@@ -178,8 +178,20 @@ function spokenSquare(square: string): string {
   return `${FILE_WORDS[square[0] ?? '']} ${RANK_WORDS[square[1] ?? '']}`
 }
 
-/** "Caballo de ge uno a efe tres". Files a and d get another preposition, "a a cuatro" cannot be understood. */
+/** Said while playing, as short as possible: "Caballo, efe tres". The start square only if two such pieces can go there. */
 export function spokenMove(move: Move): string {
+  if (move.isKingsideCastle()) return 'Enroque corto'
+  if (move.isQueensideCastle()) return 'Enroque largo'
+  const hasTwin = new Chess(move.before).moves({ verbose: true })
+    .some(twin => twin.piece === move.piece && twin.to === move.to && twin.from !== move.from)
+  const to = move.to.startsWith('a') ? 'hasta' : 'a'
+  const way = hasTwin ? `de ${spokenSquare(move.from)}, ${to} ${spokenSquare(move.to)}` : spokenSquare(move.to)
+  const crowned = move.promotion ? `, pedís ${PIECES[move.promotion]?.toLowerCase()}` : ''
+  return `${PIECES[move.piece]}, ${way}${crowned}`
+}
+
+/** For the review: "Caballo de ge uno a efe tres". Files a and d get another preposition, "a a cuatro" cannot be understood. */
+export function fullMove(move: Move): string {
   if (move.isKingsideCastle()) return 'Enroque corto'
   if (move.isQueensideCastle()) return 'Enroque largo'
   const from = move.from.startsWith('d') ? 'desde' : 'de'
@@ -225,15 +237,25 @@ export class Game {
   private confirmed = false
   /** What the last picture seemed to show when it did not fit exactly – it counts when the next one says the same */
   private pending: Placement | undefined
+  /** The thread was lost and the board alone does not tell whose turn it is */
+  private isTurnOpen = false
+  /** Pictures without any change since then */
+  private stillLooks = 0
 
   constructor(readonly user: Side) {}
 
+  /** false as well while it is not clear whose turn it is – better silent than a move too early */
   get isUsersTurn(): boolean {
-    return new Chess(this.fen).turn() === this.user
+    return !this.isTurnOpen && new Chess(this.fen).turn() === this.user
   }
 
-  /** Takes in what Claude read from the picture. */
-  see(view: Placement): Step {
+  /**
+   * Takes in what Claude read from the picture.
+   * @param isAfterRival the user pressed the button because the opponent has moved
+   */
+  see(view: Placement, isAfterRival = false): Step {
+    if (this.isTurnOpen && isAfterRival) this.isTurnOpen = false
+    if (this.isTurnOpen) return this.findTurn(fromView(view, this.user))
     // The user's own side is at the bottom; the other way round counts only if it fits exactly
     const seen = fromView(view, this.user)
     const match = matchMoves(this.fen, seen, this.suggested)
@@ -242,7 +264,7 @@ export class Game {
     if (longLine) return this.advance(longLine, 0)
     const turned = matchMoves(this.fen, fromView(view, other(this.user)), this.suggested)
     if (turned?.misread === 0) return this.advance(turned.moves, 0)
-    return this.adopt(seen)
+    return this.adopt(seen, isAfterRival)
   }
 
   private isRepeated(placement: Placement): boolean {
@@ -268,11 +290,40 @@ export class Game {
     return { kind: 'moved' }
   }
 
+  /** Whose piece moves next tells whose turn it was. If nothing moves for a while, the user is waiting for a suggestion. */
+  private findTurn(seen: Placement): Step {
+    const readings = [this.user, other(this.user)]
+      .map(side => fenFromPlacement(placementOf(this.fen), side))
+      .filter(fen => fen !== undefined)
+      .map(fen => ({ fen, match: matchMoves(fen, seen) }))
+      .filter(reading => !!reading.match)
+      .sort((a, b) => (a.match?.misread ?? 0) - (b.match?.misread ?? 0) || (a.match?.moves.length ?? 0) - (b.match?.moves.length ?? 0))
+    const [best, second] = readings
+    if (!best?.match) return this.adopt(seen, false)
+    const { moves, misread } = best.match
+    if (!moves.length) {
+      this.pending = undefined
+      this.stillLooks++
+      if (this.stillLooks < CHESS_PATIENCE) return { kind: 'same' }
+      this.isTurnOpen = false
+      return { kind: 'moved' }
+    }
+    this.stillLooks = 0
+    // One move of each side: the order cannot be seen, so the question stays open
+    const isOpen = second?.match?.misread === misread && second.match.moves.length === moves.length
+    const step = this.advance(moves, misread)
+    if (step.kind === 'moved') this.isTurnOpen = isOpen
+    return step
+  }
+
   /** No legal line leads here: take the position as it is – at once at the start (a puzzle), later after a second look. */
-  private adopt(placement: Placement): Step {
+  private adopt(placement: Placement, isAfterRival: boolean): Step {
     const fen = fenFromPlacement(placement, this.user)
     if (!fen) return { kind: 'unsure' }
     if (this.confirmed && !this.isRepeated(placement)) return { kind: 'unsure' }
+    // At the start and after the button it is the user's turn; a check tells it as well
+    this.isTurnOpen = this.confirmed && !isAfterRival && !new Chess(fen).inCheck()
+    this.stillLooks = 0
     this.pending = undefined
     this.confirmed = true
     this.fen = fen
@@ -317,6 +368,6 @@ export function reviewText(mistakes: readonly Mistake[], ownMoves: number): stri
   if (!mistakes.length) return `Repasé tus ${ownMoves} jugadas y no encontré errores importantes.`
   const lines = [...mistakes]
     .sort((a, b) => a.number - b.number)
-    .map(m => `En tu jugada ${m.number} moviste ${spokenMove(m.played).toLowerCase()}. Convenía ${spokenMove(m.better).toLowerCase()}.`)
+    .map(m => `En tu jugada ${m.number} moviste ${fullMove(m.played).toLowerCase()}. Convenía ${fullMove(m.better).toLowerCase()}.`)
   return `${mistakes.length === 1 ? 'Tu peor error' : `Tus ${mistakes.length} peores errores`}. ${lines.join(' ')}`
 }

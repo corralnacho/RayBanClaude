@@ -87,6 +87,7 @@ final class SpeechManager: NSObject, ObservableObject {
     /// Voice chosen in Settings (empty = best installed one) and speaking rate
     var voiceIdentifier = ""
     var voiceRate = Float(ClaudeConfig.normalVoiceRate)
+    private var lastUtterance: ObjectIdentifier?
     /// Words of the reply currently being spoken – the microphone may pick them up from the speakers
     private var spokenWords: Set<String> = []
 
@@ -407,6 +408,34 @@ final class SpeechManager: NSObject, ObservableObject {
         }
     }
 
+    /// A chess move: slowly, with a pause after every comma, and twice – it is short and easily missed.
+    func speakMove(_ text: String) {
+        stopSpeaking()
+        isSpeaking = true
+        try? AudioSessionManager.shared.configureForVoiceChat()
+        let parts = text.components(separatedBy: ", ")
+        let utterances = (0..<Self.moveRepeats).flatMap { round in
+            parts.enumerated().map { index, part in
+                let utterance = AVSpeechUtterance(string: part)
+                utterance.voice = voice(for: "")
+                utterance.rate = clampedRate(voiceRate * Self.moveRateFactor)
+                utterance.preUtteranceDelay = index > 0 ? Self.pauseInMove : (round > 0 ? Self.pauseBetweenMoves : 0)
+                return utterance
+            }
+        }
+        lastUtterance = utterances.last.map(ObjectIdentifier.init)
+        utterances.forEach { appleSynthesizer.speak($0) }
+    }
+
+    private static let moveRepeats = 2
+    private static let moveRateFactor: Float = 0.8
+    private static let pauseInMove: TimeInterval = 0.35
+    private static let pauseBetweenMoves: TimeInterval = 1
+
+    private func clampedRate(_ rate: Float) -> Float {
+        min(max(rate, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
+    }
+
     /// - Parameter keepListening: the running recognition goes on (the wake word interrupted the reply)
     func stopSpeaking(keepListening: Bool = false) {
         AudioDataPlayer.shared.stop()
@@ -426,7 +455,8 @@ final class SpeechManager: NSObject, ObservableObject {
         try? AudioSessionManager.shared.configureForVoiceChat()
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice(for: detectsLanguage ? text : "")
-        utterance.rate = min(max(voiceRate, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
+        utterance.rate = clampedRate(voiceRate)
+        lastUtterance = ObjectIdentifier(utterance)
         appleSynthesizer.speak(utterance)
     }
 
@@ -467,7 +497,9 @@ final class SpeechManager: NSObject, ObservableObject {
 
 extension SpeechManager: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.finishSpeaking() }
+        let finished = ObjectIdentifier(utterance)
+        // A move consists of several utterances: it is over after the last one
+        Task { @MainActor in if finished == self.lastUtterance { self.finishSpeaking() } }
     }
 }
 

@@ -42,6 +42,12 @@ struct ChessView: View {
                 Text("Parlante del iPhone").tag(true)
             }
             .pickerStyle(.segmented)
+            HUDLabel("¿Cuándo miro el tablero?")
+            Picker("Cuándo", selection: $viewModel.config.chessOnPress) {
+                Text("Todo el tiempo").tag(false)
+                Text("Cuando aprieto").tag(true)
+            }
+            .pickerStyle(.segmented)
             Button { viewModel.startChess(as: side) } label: {
                 Label("Empezar", systemImage: "play.fill").frame(maxWidth: .infinity)
             }
@@ -56,7 +62,12 @@ struct ChessView: View {
             if !chess.status.isEmpty {
                 Text(chess.status).font(.hudMono(12)).foregroundStyle(Color.hudWarn)
             }
-            Text("Después no hace falta hablar: cuando te toca, escuchás solo la jugada. Mirá el tablero entero, con buena luz, y dejá esta pantalla abierta. Los lentes prenden su luz con cada foto. Es para practicar, no para torneos ni partidas por puntos.")
+            Text(viewModel.config.chessOnPress
+                 ? "Apretá el botón de fotos de los lentes cuando el rival movió, como en un reloj de ajedrez. Si no cambió nada, te repite la jugada."
+                 : "Mira solo cada tanto. El botón de fotos de los lentes te repite la jugada.")
+                .font(.caption)
+                .foregroundStyle(Color.hudInk)
+            Text("Cuando te toca, escuchás solo la jugada, dos veces. Mirá el tablero entero, con buena luz, y dejá esta pantalla abierta. Los lentes prenden su luz con cada foto. Es para practicar, no para torneos ni partidas por puntos.")
                 .font(.caption)
                 .foregroundStyle(Color.hudMuted)
         }
@@ -80,6 +91,12 @@ struct ChessView: View {
                     .font(.caption)
                     .foregroundStyle(Color.hudMuted)
                     .multilineTextAlignment(.center)
+            }
+            if chess.looksOnPress {
+                Button { chess.press() } label: {
+                    Label("El rival movió", systemImage: "eye.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(HUDButtonStyle(color: .hudOK, filled: true))
             }
             Button { chess.repeatMove() } label: {
                 Label("Repetir la jugada", systemImage: "speaker.wave.2.fill").frame(maxWidth: .infinity)

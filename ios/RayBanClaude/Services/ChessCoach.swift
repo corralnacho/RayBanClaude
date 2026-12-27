@@ -20,10 +20,14 @@ final class ChessCoach: ObservableObject {
         let text: String?
         let rows: [String]?
         let isYourTurn: Bool?
+        /// The board could not be read: take another picture right away
+        var needsAnother = false
     }
 
     @Published private(set) var isRunning = false
     @Published private(set) var side: Side = .white
+    /// Looks only after a press of the button instead of all the time
+    @Published private(set) var looksOnPress = false
     /// Board as the PC follows it, seen from the user's side – empty until the PC has answered
     @Published private(set) var rows: [String] = []
     @Published private(set) var isYourTurn = false
@@ -36,10 +40,14 @@ final class ChessCoach: ObservableObject {
 
     /// The glasses' camera, the way to the PC and the voice – set by the view model
     var takePicture: () async -> Data? = { nil }
-    var sendPicture: (_ id: String, _ picture: Data) async throws -> Void = { _, _ in }
+    var sendPicture: (_ id: String, _ picture: Data, _ isPressed: Bool) async throws -> Void = { _, _, _ in }
     var sendStart: (Side) async throws -> Void = { _ in }
     var sendStop: (_ review: Bool) async throws -> Void = { _ in }
     var say: (String) -> Void = { _ in }
+    /// Says a move: slowly and twice
+    var sayMove: (String) -> Void = { _ in }
+    /// Several pictures in a row failed
+    var onTrouble: () -> Void = {}
     /// The user is talking or Claude is speaking: no picture right now
     var isBusy: () -> Bool = { false }
 
@@ -49,16 +57,37 @@ final class ChessCoach: ObservableObject {
 
     /// Without an answer from the PC, the next picture is taken after this time
     private static let answerLimit: TimeInterval = 45
-    /// Pause between two pictures: after a suggestion the user needs a moment to make the move
-    private static let pauseOnYourTurn: TimeInterval = 4
-    private static let pauseOtherwise: TimeInterval = 2
+    /// Pause between two pictures, so both players have time to move
+    private let pauseBetweenLooks: TimeInterval
+    /// Shorter after a picture that was no use
+    private let pauseBeforeRetry: TimeInterval
+    /// Still the user's turn after this time: say the move once more
+    private let repeatAfter: TimeInterval
     /// Forgotten games end by themselves (battery, Claude quota)
     private static let gameLimit: TimeInterval = 2 * 60 * 60
+    /// Talking never takes longer – a voice that got stuck must not stop the game
+    private static let busyLimit: TimeInterval = 60
     private static let missesBeforeSpeaking = 3
+    /// After a press: pictures until the board has been read, then the button is waited for again
+    private static let picturesPerPress = 4
 
-    func start(as side: Side) {
+    private var isPressed = false
+    private var needsAnother = false
+    private var movedAt: Date?
+
+    init(pauseBetweenLooks: TimeInterval = 8, pauseBeforeRetry: TimeInterval = 2, repeatAfter: TimeInterval = 30) {
+        self.pauseBetweenLooks = pauseBetweenLooks
+        self.pauseBeforeRetry = pauseBeforeRetry
+        self.repeatAfter = repeatAfter
+    }
+
+    func start(as side: Side, looksOnPress: Bool = false) {
         stopLoop()
         self.side = side
+        self.looksOnPress = looksOnPress
+        isPressed = false
+        needsAnother = false
+        movedAt = nil
         isRunning = true
         rows = []
         moveText = ""
@@ -86,7 +115,14 @@ final class ChessCoach: ObservableObject {
     }
 
     func repeatMove() {
-        if !lastSaid.isEmpty { say(lastSaid) }
+        if !lastSaid.isEmpty { sayMove(lastSaid) }
+    }
+
+    /// The button of the glasses (or the one on the screen): the opponent has moved, or the user wants to hear it again
+    func press() {
+        guard isRunning else { return }
+        guard looksOnPress else { return repeatMove() }
+        isPressed = true
     }
 
     func handle(_ event: Event) {
@@ -103,6 +139,7 @@ final class ChessCoach: ObservableObject {
         case "move":
             moveText = event.text ?? event.say ?? ""
             status = "Te toca"
+            movedAt = Date()
         case "over":
             moveText = event.say ?? ""
             stopLoop()
@@ -114,15 +151,32 @@ final class ChessCoach: ObservableObject {
             status = "La PC se reinició. Tocá Empezar de nuevo"
         case "look":
             status = event.text ?? (isYourTurn ? "Te toca" : "Juega el rival")
+            needsAnother = event.needsAnother
+            if !event.needsAnother, event.say == nil { nothingNew() }
         default:
             break
         }
         if let text = event.say {
-            if event.name == "move" { lastSaid = text }
-            say(text)
+            if event.name == "move" {
+                lastSaid = text
+                sayMove(text)
+            } else {
+                say(text)
+            }
         }
         // Last, so the next picture is not taken before the move is being spoken
         if let frame = event.frame, frame == awaitedFrame { awaitedFrame = nil }
+    }
+
+    /// The board looks as before: after a press the user wants to hear something, otherwise a reminder after a while
+    private func nothingNew() {
+        if looksOnPress {
+            guard isPressed else { return }
+            if isYourTurn { repeatMove() } else { say("Todavía no movió.") }
+        } else if isYourTurn, let since = movedAt, Date().timeIntervalSince(since) > repeatAfter {
+            movedAt = nil
+            repeatMove()
+        }
     }
 
     private func stopLoop() {
@@ -142,30 +196,43 @@ final class ChessCoach: ObservableObject {
         }
         let end = Date().addingTimeInterval(Self.gameLimit)
         var misses = 0
+        var picturesSincePress = 0
         while !Task.isCancelled, Date() < end {
-            await wait(for: Self.gameLimit) { [weak self] in self?.isBusy() == false }
+            await wait(for: Self.busyLimit) { [weak self] in self?.isBusy() == false }
             guard !Task.isCancelled else { return }
+            picturesSincePress += 1
             guard let picture = await takePicture() else {
                 guard !Task.isCancelled else { return }
                 misses += 1
                 status = "Los lentes no mandaron la foto"
+                onTrouble()
                 if misses % Self.missesBeforeSpeaking == 0 { say("Los lentes no mandan la foto.") }
-                await pause(Self.pauseOtherwise)
+                await pause(pauseBeforeRetry)
                 continue
             }
             guard !Task.isCancelled else { return }
             misses = 0
             let id = "chess-\(UUID().uuidString.prefix(8))"
             awaitedFrame = id
+            needsAnother = false
             status = "Leyendo el tablero…"
             do {
-                try await sendPicture(id, picture)
+                try await sendPicture(id, picture, isPressed)
                 await wait(for: Self.answerLimit) { [weak self] in self?.awaitedFrame != id }
             } catch {
                 guard !Task.isCancelled else { return }
+                needsAnother = true
                 status = "No pude mandar la foto. Pruebo de nuevo"
             }
-            await pause(isYourTurn ? Self.pauseOnYourTurn : Self.pauseOtherwise)
+            if needsAnother, !looksOnPress || picturesSincePress < Self.picturesPerPress {
+                await pause(pauseBeforeRetry)
+            } else if looksOnPress {
+                isPressed = false
+                await wait(for: end.timeIntervalSinceNow) { [weak self] in self?.isPressed != false }
+                picturesSincePress = 0
+            } else {
+                await pause(pauseBetweenLooks)
+            }
         }
         if !Task.isCancelled { stop(withReview: false) }
     }
