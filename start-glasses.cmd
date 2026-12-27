@@ -46,18 +46,13 @@ rem prints SELF-CHECK PASS or SELF-CHECK FAIL (a listening socket is not proof).
 rem repeats that check while it runs and shows the result on the dashboard.
 bun channel\preflight.ts
 
-rem Model and effort: the subscription's default model unless another start file (start-ajedrez.cmd) sets one.
-if not defined RAYBANCLAUDE_EFFORT set "RAYBANCLAUDE_EFFORT=medium"
-set "MODEL_ARGS="
-if defined RAYBANCLAUDE_MODEL set "MODEL_ARGS=--model %RAYBANCLAUDE_MODEL%"
-
 rem Camera pictures wait in the inbox folder below your user profile, outside this repository. Claude may
 rem read that one folder without asking - otherwise it would ask again for every photo.
 rem Never --dangerously-skip-permissions: anything not listed here is read back on the glasses
 rem and needs your spoken "confirm".
 claude --dangerously-load-development-channels server:raybanclaude ^
   --permission-mode acceptEdits ^
-  --effort %RAYBANCLAUDE_EFFORT% %MODEL_ARGS% ^
+  --effort medium ^
   --allowedTools "mcp__raybanclaude__reply" "mcp__raybanclaude__edit_message" "mcp__raybanclaude__request_photo" ^
     "mcp__raybanclaude__confirm_action" "mcp__raybanclaude__save_that" "mcp__raybanclaude__set_watching" ^
     "mcp__raybanclaude__watch_pass" "mcp__raybanclaude__phone_action" "mcp__raybanclaude__remember" ^

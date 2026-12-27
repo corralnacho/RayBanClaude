@@ -9,9 +9,9 @@
 import { Chess, DEFAULT_POSITION, validateFen } from 'chess.js'
 import type { Move } from 'chess.js'
 import {
-  BOARD_SIDE, CHESS_LONG_LINE, CHESS_MAX_MISREAD, CHESS_MAX_UNKNOWN, CHESS_MIN_LOSS, CHESS_PATIENCE, CHESS_SCORE_CAP, CHESS_WORST_MOVES,
+  BOARD_SIDE, CHESS_LONG_LINE, CHESS_MAX_CHANGES, CHESS_MAX_MISREAD, CHESS_MAX_UNKNOWN, CHESS_MIN_LOSS, CHESS_PATIENCE, CHESS_SCORE_CAP, CHESS_WORST_MOVES,
 } from './constants.ts'
-import { BOARD_ROW, DOT_RUN, EMPTY_RUN, SQUARE_CHANGE } from './patterns.ts'
+import { BOARD_ROW, DOT_RUN, EMPTY_RUN } from './patterns.ts'
 
 export type Side = 'w' | 'b'
 /** 64 characters from a8 to h1: piece letters (white upper case), "." = empty, "?" = not readable */
@@ -63,26 +63,6 @@ export function viewRows(fen: string, bottom: Side): string[] {
   return Array.from({ length: BOARD_SIDE }, (_, row) => view.slice(row * BOARD_SIDE, (row + 1) * BOARD_SIDE))
 }
 
-/** The same with the names of the squares at the edges, for naming single squares */
-export function labelledView(fen: string, bottom: Side): string {
-  const files = bottom === 'w' ? [...FILES] : [...FILES].reverse()
-  const rows = viewRows(fen, bottom).map((row, i) => `${bottom === 'w' ? BOARD_SIDE - i : i + 1} ${[...row].join(' ')}`)
-  return [`  ${files.join(' ')}`, ...rows].join('\n')
-}
-
-/** Only the squares that changed ("e2.", "e4P"), put into the known position. undefined = not readable. */
-export function applyChanges(fen: string, raw: unknown): Placement | undefined {
-  if (!Array.isArray(raw) || !raw.every((c): c is string => typeof c === 'string' && SQUARE_CHANGE.test(c))) return undefined
-  const changed = new Map(raw.map(change => [squareIndex(change), change.at(-1) ?? UNKNOWN]))
-  return [...placementOf(fen)].map((piece, i) => changed.get(i) ?? piece).join('')
-}
-
-/** Do these squares add up to moves the rules allow, without a single one left over? */
-export function isLegalChange(fen: string, seen: Placement): boolean {
-  const match = seen.includes(UNKNOWN) ? undefined : matchMoves(fen, seen)
-  return !!match && match.misread === 0 && match.moves.length > 0
-}
-
 function occupant(piece: string): string {
   if (piece === EMPTY || piece === UNKNOWN) return piece
   return piece === piece.toUpperCase() ? 'w' : 'b'
@@ -109,14 +89,27 @@ export function isReadable(seen: Placement): boolean {
 
 interface Candidate { readonly moves: readonly Move[]; readonly placement: Placement; readonly fen: string }
 
+/** Same colours on all squares? */
+function looksLike(a: Placement, b: Placement): boolean {
+  return [...a].every((piece, i) => occupant(piece) === occupant(b[i] ?? EMPTY))
+}
+
 function step(from: Candidate): Candidate[] {
   return new Chess(from.fen).moves({ verbose: true })
     .map(move => ({ moves: [...from.moves, move], placement: placementOf(move.after), fen: move.after }))
 }
 
+export interface Match {
+  readonly moves: readonly Move[]
+  readonly misread: number
+  /** Another line fits just as well (squares that could not be read) */
+  readonly isAmbiguous: boolean
+}
+
 /** What was played since `fen` (nothing, one or two moves), or undefined if the reading fits no legal line. */
-export function matchMoves(fen: string, seen: Placement, suggested = ''): { readonly moves: readonly Move[]; readonly misread: number } | undefined {
+export function matchMoves(fen: string, seen: Placement, suggested = ''): Match | undefined {
   const now: Candidate = { moves: [], placement: placementOf(fen), fen }
+  if (colourDiff(seen, now.placement) > CHESS_MAX_CHANGES) return undefined
   const one = step(now)
   const ranked = [now, ...one, ...one.flatMap(step)]
     .map(candidate => ({ candidate, misread: colourDiff(seen, candidate.placement) }))
@@ -133,7 +126,8 @@ export function matchMoves(fen: string, seen: Placement, suggested = ''): { read
   // With misread squares, another line may fit just as well – then this picture proves nothing
   const rival = rest.find(entry => entry.misread === best.misread && entry.candidate.placement !== best.candidate.placement)
   if (best.misread > 0 && rival) return undefined
-  return { moves: best.candidate.moves, misread: best.misread }
+  const isAmbiguous = rest.some(entry => entry.misread === best.misread && !looksLike(entry.candidate.placement, best.candidate.placement))
+  return { moves: best.candidate.moves, misread: best.misread, isAmbiguous }
 }
 
 /** Moves that can explain the difference: from a square that changed, to one that changed or as a capture. */
@@ -146,7 +140,7 @@ function plausibleSteps(from: Candidate, seen: Placement): Candidate[] {
 
 /** A few pictures were missed: looks up to four moves ahead, but accepts only a line that fits every square. */
 export function matchLongLine(fen: string, seen: Placement): readonly Move[] | undefined {
-  if (seen.includes(UNKNOWN)) return undefined
+  if (seen.includes(UNKNOWN) || colourDiff(seen, placementOf(fen)) > CHESS_MAX_CHANGES) return undefined
   const start: Candidate = { moves: [], placement: placementOf(fen), fen }
   const { found } = Array.from({ length: CHESS_LONG_LINE }).reduce<{ readonly open: Candidate[]; readonly found?: Candidate }>(state => {
     if (state.found) return state
@@ -258,15 +252,35 @@ export class Game {
   /** What the last picture seemed to show when it did not fit exactly – it counts when the next one says the same */
   private pending: Placement | undefined
   /** The thread was lost and the board alone does not tell whose turn it is */
-  private isTurnOpen = false
+  isTurnOpen = false
   /** Pictures without any change since then */
   private stillLooks = 0
 
   constructor(readonly user: Side) {}
 
-  /** Is the position known for sure, so that naming the changed squares is enough? */
-  get isSettled(): boolean {
-    return this.confirmed && !this.isTurnOpen && !this.pending
+  /**
+   * Turns a reading by colour alone ("w", "b", ".", "?" as seen in the picture) into a view for `see` – but only if it
+   * fits the game beyond doubt. undefined: look again, or let Claude read which pieces are there.
+   */
+  recognize(colours: string): Placement | undefined {
+    const known = placementOf(this.fen)
+    const turns = this.isTurnOpen ? [this.user, other(this.user)] : [new Chess(this.fen).turn()]
+    const fens = turns.map(side => this.isTurnOpen ? fenFromPlacement(known, side) : this.fen).filter(fen => fen !== undefined)
+    const views = [this.user, other(this.user)]
+      .map(bottom => [...fromView(colours, bottom)].map((colour, i) => {
+        if (colour === EMPTY || colour === UNKNOWN) return colour
+        const piece = known[i] ?? EMPTY
+        // Any piece of that colour will do: the rules tell which one it is
+        return occupant(piece) === colour ? piece : colour === 'w' ? 'P' : 'p'
+      }).join(''))
+      .filter(isReadable)
+    const fitting = views.find(seen => fens.some(fen => {
+        const match = matchMoves(fen, seen, this.suggested)
+        const moves = match?.misread === 0 && !match.isAmbiguous ? match.moves : this.isTurnOpen ? undefined : matchLongLine(fen, seen)
+        // What a pawn turned into cannot be told from the colour
+        return !!moves && !moves.some(move => move.promotion)
+      }))
+    return fitting && fromView(fitting, this.user)
   }
 
   /** false as well while it is not clear whose turn it is – better silent than a move too early */

@@ -2,7 +2,7 @@
  * Central constants of the channel server (limits, times, HTTP status codes).
  */
 
-export const VERSION = '2.4.0'
+export const VERSION = '2.5.0'
 export const SERVER_NAME = 'raybanclaude'
 
 // ── Units ──────────────────────────────────────────────────────────────
@@ -128,13 +128,15 @@ export const MATE_CENTIPAWNS = 10_000
 export const CHESS_MOVE_TIME_MS = 400
 /** Per possible reply while the opponent is thinking */
 export const CHESS_PONDER_TIME_MS = 200
-/** Pictures "without a change" in a row until the whole board is read again to be sure */
-export const CHESS_FULL_READ_AFTER = 3
+/** Photos this PC could not make sense of in a row before Claude reads one – only on a board it could read before */
+export const CHESS_LOCAL_TRIES = 2
 export const CHESS_REVIEW_TIME_MS = 150
 /** Squares Claude may misread before a picture stops counting as "this position" */
 export const CHESS_MAX_MISREAD = 2
 /** After a lost thread: pictures without a change until it counts as the user's turn */
 export const CHESS_PATIENCE = 3
+/** One move changes two squares, castling four: with more differences than this, no line is worth looking for */
+export const CHESS_MAX_CHANGES = 9
 /** Moves looked ahead when pictures were missed */
 export const CHESS_LONG_LINE = 4
 /** Squares marked "?" before a picture counts as unreadable */

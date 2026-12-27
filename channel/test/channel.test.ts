@@ -11,10 +11,13 @@ import type { Subprocess } from 'bun'
 import { Chess } from 'chess.js'
 import { viewRows } from '../lib/chess.ts'
 import type { Side } from '../lib/chess.ts'
+import { boardPhoto } from './board-photo.ts'
 
 const TEST_PORT = 18797
 const BASE = `http://127.0.0.1:${TEST_PORT}`
 const WAIT_MS = 5000
+/** Drawing and reading several photos takes a while on a slow machine */
+const PHOTO_TEST_TIMEOUT_MS = 30_000
 const POLL_MS = 50
 const AUTH_ATTEMPTS = 10
 const HTTP_OK = 200
@@ -637,39 +640,43 @@ describe('Chess', () => {
     ws.close()
   })
 
-  test('takes only the changed squares, and asks for the whole board when they do not fit', async () => {
+  test('reads a board on a screen without Claude, and asks Claude only when it stays unclear', async () => {
     const { ws, inbox } = await openSocket()
     chess.inbox = inbox
     ws.send(JSON.stringify({ type: 'chess_start', color: 'w' }))
     await waitFor(() => events('started')[0], 'started')
-    expect((await look(fenAfter(), 'w')).event).toBe('move')
-    const shoot = async (id: string, pressed: boolean): Promise<string> => {
-      ws.send(JSON.stringify({ id, chess: true, pressed, source: 'rayban', image: Buffer.from(FAKE_JPEG).toString('base64') }))
-      return String((await notification('notifications/claude/channel', p => (p.meta as Record<string, string>)?.message_id === id)).content)
+    const shoot = async (id: string, photo: Uint8Array): Promise<void> => {
+      const form = new FormData()
+      form.set('id', id)
+      form.set('chess', '1')
+      form.set('image', new Blob([photo], { type: 'image/jpeg' }), 'photo.jpg')
+      expect((await authed('/upload', { method: 'POST', body: form })).status).toBe(HTTP_ACCEPTED)
     }
-    const report = (args: Record<string, unknown>): Promise<Record<string, unknown>> => rpc('tools/call', { name: 'chess_board', arguments: { visible: true, ...args } })
-    const answered = (id: string): Promise<Record<string, unknown>> => waitFor(() => inbox.find(m => m.type === 'chess' && m.frame === id), `answer to ${id}`)
+    const answer = (id: string): Promise<Record<string, unknown>> => waitFor(() => inbox.find(m => m.type === 'chess' && m.frame === id), `answer to ${id}`)
+    const wentToClaude = (id: string): boolean => received.some(m => (m.params?.meta as Record<string, string> | undefined)?.message_id === id)
 
-    expect(await shoot('quick-1', false)).toContain('`changes`')
-    expect((await report({ changes: ['e2.', 'e4P', 'e7.', 'e5p'] })).isError).toBeFalsy()
-    expect((await answered('quick-1')).event).toBe('move')
+    await shoot('pc-1', boardPhoto(fenAfter(), 'w'))
+    expect((await answer('pc-1')).event).toBe('move')
+    await shoot('pc-2', boardPhoto(fenAfter('e4'), 'w'))
+    expect((await answer('pc-2')).your_turn).toBe(false)
+    await shoot('pc-3', boardPhoto(fenAfter('e4', 'e5'), 'w'))
+    expect((await answer('pc-3')).event).toBe('move')
+    expect(['pc-1', 'pc-2', 'pc-3'].some(wentToClaude)).toBe(false)
 
-    // A square too many: the same picture has to be read completely
-    expect(await shoot('quick-2', false)).toContain('`changes`')
-    expect((await report({ changes: ['g1.'] })).isError).toBe(true)
-    expect(inbox.some(m => m.frame === 'quick-2')).toBe(false)
-    expect((await report({ rows: viewRows(fenAfter('e4', 'e5', 'Nf3', 'Nc6'), 'w') })).isError).toBeFalsy()
-    expect((await answered('quick-2')).event).toBe('move')
-
-    // "Nothing changed" is not enough after a press, but fine otherwise
-    await shoot('quick-3', true)
-    expect((await report({ changes: [] })).isError).toBe(true)
-    expect((await report({ rows: viewRows(fenAfter('e4', 'e5', 'Nf3', 'Nc6'), 'w') })).isError).toBeFalsy()
-    await shoot('quick-4', false)
-    expect((await report({ changes: [] })).isError).toBeFalsy()
-    expect((await answered('quick-4')).event).toBe('look')
+    // Far too many moves at once: two more photos, then Claude reads which pieces are there
+    const later = fenAfter('e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Ba4', 'Nf6', 'O-O', 'Be7')
+    await shoot('pc-4', boardPhoto(later, 'w'))
+    expect(await answer('pc-4')).toMatchObject({ event: 'look', again: true })
+    await shoot('pc-5', boardPhoto(later, 'w'))
+    expect(await answer('pc-5')).toMatchObject({ event: 'look', again: true })
+    await shoot('pc-6', boardPhoto(later, 'w'))
+    await waitFor(() => wentToClaude('pc-6') || undefined, 'question to Claude')
+    expect(['pc-4', 'pc-5'].some(wentToClaude)).toBe(false)
+    ws.send(JSON.stringify({ type: 'chess_stop' }))
+    ws.send(JSON.stringify({ type: 'chess_start', color: 'b' }))
+    await waitFor(() => events('started')[1], 'started again')
     ws.close()
-  })
+  }, PHOTO_TEST_TIMEOUT_MS)
 
   test('says that the board is not visible only when it keeps happening', async () => {
     const { ws, inbox } = await openSocket()

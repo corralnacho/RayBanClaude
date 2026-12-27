@@ -40,12 +40,13 @@ import { findTailscaleBindIp, findTailscaleName, isLocalRequest, phoneWarning } 
 import { addFact, cleanMemoryItems, forgetFact, MEMORY_TOOLS, memoryBlock, memoryKey } from './lib/memory.ts'
 import { localTime, weatherReport } from './lib/weather.ts'
 import {
-  applyChanges, fenFromPlacement, fromView, Game, gameOverText, isLegalChange, isReadable, isSide, labelledView, moveFromUci, parseRows, reviewText, spokenMove, viewRows, worstMoves,
+  fenFromPlacement, fromView, Game, gameOverText, isReadable, isSide, moveFromUci, parseRows, reviewText, spokenMove, viewRows, worstMoves,
   writtenMove,
 } from './lib/chess.ts'
 import type { Side } from './lib/chess.ts'
 import { evaluate, stopEngine } from './lib/engine.ts'
 import { bestMove, ponder, stopPondering } from './lib/ponder.ts'
+import { readBoardPhoto } from './lib/board-reader.ts'
 import { saveNote } from './lib/notes.ts'
 import { INBOX_DIR, OUTBOX_DIR, STATE_DIR, TOKEN_FILE } from './lib/paths.ts'
 import { configuredPort, PORT_KEY } from './lib/port.ts'
@@ -478,7 +479,7 @@ function watchPrompt(): string {
 }
 
 // ── Chess: following a game ───────────────────────────────────────────────────
-const chess = { game: undefined as Game | undefined, frameId: '', blind: 0, isPressed: false, quiet: 0, receivedAt: 0 }
+const chess = { game: undefined as Game | undefined, frameId: '', blind: 0, isPressed: false, localMisses: 0, hasReadLocally: false, receivedAt: 0 }
 
 function chessEvent(wire: ChessWire): void {
   const message = { type: 'chess', ...wire } as const
@@ -503,7 +504,8 @@ function startChess(rawSide: unknown): void {
   const game = new Game(user)
   chess.game = game
   chess.blind = 0
-  chess.quiet = 0
+  chess.localMisses = 0
+  chess.hasReadLocally = false
   stopPondering()
   chessEvent({ event: 'started', ...chessBoard(game) })
   log(`♟ Chess started, the user plays ${user === 'w' ? 'white' : 'black'}`)
@@ -530,21 +532,50 @@ async function reviewChess(game: Game): Promise<void> {
   }
 }
 
-/** Naming the changed squares is quicker than the whole board – but only from a position that is certain. */
-function needsWholeBoard(game: Game): boolean {
-  return !game.isSettled || chess.blind > 0 || chess.quiet >= C.CHESS_FULL_READ_AFTER
-}
-
 function chessPrompt(game: Game): string {
-  if (!needsWholeBoard(game)) {
-    return '[Chess picture. Your only task: Read the image and call chess_board once. Do not call reply, write no text. '
-      + 'Below is the last known position in the orientation of the picture. Compare square by square and pass in `changes` every square that looks different now, '
-      + 'e.g. ["e2.","e4P"]; [] if nothing changed. If the board is seen from another side, pass `rows` instead.\n'
-      + `${labelledView(game.fen, game.user)}]`
-  }
   return '[Chess picture. Your only task: Read the image and call chess_board once with what stands on the board. Do not call reply, write no text. '
     + 'The last known position in the same orientation is below; one or two moves may have been played since. Report what you see, not what you expect.\n'
     + `${viewRows(game.fen, game.user).join('\n')}]`
+}
+
+/** Takes in a reading, from this PC or from Claude, and tells the app what follows from it. */
+async function applyReading(game: Game, view: string | undefined, frame: string | undefined): Promise<void> {
+  const step = view && isReadable(view) ? game.see(view, chess.isPressed) : undefined
+  if (!step || step.kind === 'unsure') return chessBlind(game, frame)
+  chess.blind = 0
+  if (step.kind === 'same') return chessEvent({ event: 'look', frame, ...chessBoard(game) })
+  return chessMoved(game, frame)
+}
+
+function logReading(reader: string): void {
+  const seconds = ((Date.now() - chess.receivedAt) / C.MS_PER_SECOND).toFixed(1)
+  logActivity({ direction: 'out', source: 'chess', text: `♟ Board read by ${reader} in ${seconds} s` })
+}
+
+/**
+ * Tries to read the picture on this PC: quicker than Claude and without using up the subscription.
+ * false = Claude has to look at it (another kind of board, or this one stays unclear).
+ */
+async function readOnThisPc(game: Game, id: string, path: string): Promise<boolean> {
+  const colours = readBoardPhoto(await Bun.file(path).bytes())
+  // Meanwhile the game was stopped or a newer picture came
+  if (chess.game !== game || chess.frameId !== id) return true
+  const view = colours && game.recognize(colours)
+  if (view) {
+    chess.localMisses = 0
+    chess.hasReadLocally = true
+    logReading('this PC')
+    await applyReading(game, view, clearChessFrame())
+    return true
+  }
+  chess.localMisses++
+  if (chess.hasReadLocally && chess.localMisses <= C.CHESS_LOCAL_TRIES) {
+    // Often just a piece on its way or a blurred photo: another one costs less than asking Claude
+    chessEvent({ event: 'look', frame: clearChessFrame(), again: true, text: 'Miro de nuevo…', ...chessBoard(game) })
+    return true
+  }
+  chess.localMisses = 0
+  return false
 }
 
 /** The board could not be read or fits nothing: look again, and say so only when it keeps happening. */
@@ -560,7 +591,7 @@ async function chessMoved(game: Game, frame: string | undefined): Promise<void> 
   if (end) return chessEvent({ event: 'over', frame, say: end, ...chessBoard(game) })
   if (!game.isUsersTurn) {
     chessEvent({ event: 'look', frame, ...chessBoard(game) })
-    if (game.isSettled) void ponder(game.fen)
+    if (!game.isTurnOpen) void ponder(game.fen)
     return
   }
   const { fen } = game
@@ -802,11 +833,6 @@ const TOOLS = [
       type: 'object',
       properties: {
         visible: { type: 'boolean', description: 'false if no chessboard is in view or most of it is cut off, covered or blurred' },
-        changes: {
-          type: 'array', items: { type: 'string' }, maxItems: C.BOARD_SIDE * C.BOARD_SIDE,
-          description: 'When the message asks for changes: every square that differs from the known position, as square name plus what stands there now. '
-            + 'Upper case KQRBNP = white, lower case = black, "." = empty, "?" = unclear. A capture is two squares: ["d1.","d7Q"].',
-        },
         rows: CHESS_ROWS_SCHEMA,
       },
       required: ['visible'],
@@ -909,25 +935,8 @@ function saveFrameAndNote(note: string): string[] {
 }
 
 const ROWS_ERROR = 'rows must be 8 strings of exactly 8 characters each, using only KQRBNP, kqrbnp, "." and "?". Correct them and call the tool again.'
-const CHANGES_ERROR = 'That does not settle the position. Look at the picture again and call chess_board with all 8 rows this time.'
 const DONE_SILENTLY = 'ok – say and write nothing'
 const SIDE_WORDS: Readonly<Record<string, Side>> = { white: 'w', black: 'b' }
-
-function seconds(ms: number): string {
-  return (ms / C.MS_PER_SECOND).toFixed(1)
-}
-
-/**
- * The board from the user's side, from all rows or from the changed squares alone. Changes only count when they add up
- * to legal moves; "nothing changed" is not taken on trust after a press. Otherwise Claude has to read the whole board.
- */
-function readBoard(game: Game, args: Record<string, unknown>): string | undefined {
-  if (args.rows !== undefined || !Array.isArray(args.changes)) return parseRows(args.rows)
-  const seen = applyChanges(game.fen, args.changes)
-  const isPlausible = args.changes.length ? !!seen && isLegalChange(game.fen, seen) : !chess.isPressed
-  if (!seen || !isPlausible || needsWholeBoard(game)) throw new Error(CHANGES_ERROR)
-  return fromView(seen, game.user)
-}
 
 function sideFromWord(raw: unknown): Side | undefined {
   return typeof raw === 'string' ? SIDE_WORDS[raw] : undefined
@@ -1007,23 +1016,10 @@ const TOOL_HANDLERS: Readonly<Record<string, (args: ToolArgs) => Promise<ToolRes
   async chess_board(args) {
     const { game } = chess
     if (!game) return textResult('No chess game is running. Do nothing.')
-    const view = args.visible === true ? readBoard(game, args) : undefined
+    const view = args.visible === true ? parseRows(args.rows) : undefined
     if (args.visible === true && !view) throw new Error(ROWS_ERROR)
-    logActivity({ direction: 'out', source: 'chess', text: `♟ Board read in ${seconds(Date.now() - chess.receivedAt)} s` })
-    const frame = clearChessFrame()
-    const step = view && isReadable(view) ? game.see(view, chess.isPressed) : undefined
-    if (!step || step.kind === 'unsure') {
-      chessBlind(game, frame)
-      return textResult(DONE_SILENTLY)
-    }
-    chess.blind = 0
-    if (step.kind === 'same') {
-      chess.quiet = args.rows === undefined ? chess.quiet + 1 : 0
-      chessEvent({ event: 'look', frame, ...chessBoard(game) })
-    } else {
-      chess.quiet = 0
-      await chessMoved(game, frame)
-    }
+    logReading('Claude')
+    await applyReading(game, view, clearChessFrame())
     return textResult(DONE_SILENTLY)
   },
 
@@ -1227,10 +1223,16 @@ function deliver(msg: Inbound): void {
   if (msg.chess) {
     clearChessFrame()
     chess.frameId = msg.id
-    chess.receivedAt = Date.now()
     chess.isPressed = !!msg.pressed
+    chess.receivedAt = Date.now()
   }
-  void mcp.notification({ method: 'notifications/claude/channel', params: { content, meta } })
+  const askClaude = (): void => void mcp.notification({ method: 'notifications/claude/channel', params: { content, meta } })
+  if (msg.chess && msg.image && chess.game) {
+    readOnThisPc(chess.game, msg.id, msg.image.path).then(isDone => isDone || askClaude(), (e: unknown) => {
+      log(`Reading the board on this PC failed: ${errorText(e)}`)
+      askClaude()
+    })
+  } else askClaude()
   broadcast({ type: 'ack', id: msg.id })
   const sampled = msg.chess ? '♟ chess picture' : '👁 watch frame'
   logActivity({ direction: 'in', source: msg.watch ? 'watch' : msg.source, text: isSampled ? sampled : msg.text || content, hasImage: !!msg.image })

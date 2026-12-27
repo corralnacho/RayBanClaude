@@ -164,7 +164,3 @@ export const ENGINE_SCORE = /\bscore (cp|mate) (-?\d+)/
 // Everything that does not belong in the name of a notes folder or file (is removed). Matches: "../x:y" → "xy"; rejects: "Historia 5to" (stays unchanged).
 // https://regex101.com/?flavor=javascript&regex=%5B%5E%5Cp%7BL%7D%5Cp%7BN%7D%20_-%5D&flags=gum&testString=..%2Fx%3Ay%0AHistoria%205to
 export const NOTE_NAME_DISALLOWED = /[^\p{L}\p{N} _-]/gu
-
-// One changed square: name and what stands there now. Matches: "e2." (empty), "e4P" (white pawn), "f6?" (unclear); rejects: "i9P", "e4".
-// https://regex101.com/?flavor=javascript&regex=%5E%5Ba-h%5D%5B1-8%5D%5BKQRBNPkqrbnp.%3F%5D%24&flags=m&testString=e2.%0Ae4P%0Ai9P%0Ae4
-export const SQUARE_CHANGE = /^[a-h][1-8][KQRBNPkqrbnp.?]$/

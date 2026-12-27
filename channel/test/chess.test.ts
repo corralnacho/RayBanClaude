@@ -4,7 +4,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { Chess, DEFAULT_POSITION } from 'chess.js'
 import { CHESS_MOVE_TIME_MS } from '../lib/constants.ts'
 import {
-  applyChanges, fenFromPlacement, fullMove, Game, gameOverText, isLegalChange, labelledView, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
+  fenFromPlacement, fullMove, Game, gameOverText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
 } from '../lib/chess.ts'
 import type { Side } from '../lib/chess.ts'
 import { evaluate, stopEngine } from '../lib/engine.ts'
@@ -70,29 +70,6 @@ describe('which moves were played', () => {
     expect(matchMoves(DEFAULT_POSITION, seen)).toBeUndefined()
     expect(matchLongLine(DEFAULT_POSITION, seen)).toHaveLength(4)
     expect(matchLongLine(DEFAULT_POSITION, smudge(seen, 40, 'n'))).toBeUndefined()
-  })
-})
-
-describe('only the changed squares', () => {
-  test('names the squares as the user sees them', () => {
-    expect(labelledView(DEFAULT_POSITION, 'w').split('\n').slice(0, 2)).toEqual(['  a b c d e f g h', '8 r n b q k b n r'])
-    expect(labelledView(DEFAULT_POSITION, 'b').split('\n').slice(0, 2)).toEqual(['  h g f e d c b a', '1 R N B K Q B N R'])
-  })
-
-  test('are put into the known position', () => {
-    expect(applyChanges(DEFAULT_POSITION, ['e2.', 'e4P', 'c7.', 'c5p'])).toBe(placementOf(after('e4', 'c5')))
-    expect(applyChanges(DEFAULT_POSITION, [])).toBe(placementOf(DEFAULT_POSITION))
-    expect(applyChanges(DEFAULT_POSITION, ['i9P'])).toBeUndefined()
-    expect(applyChanges(DEFAULT_POSITION, 'e2.')).toBeUndefined()
-  })
-
-  test('count only if they are legal moves without a rest', () => {
-    const legal = (...changes: string[]): boolean => isLegalChange(DEFAULT_POSITION, applyChanges(DEFAULT_POSITION, changes)!)
-    expect(legal('e2.', 'e4P')).toBe(true)
-    expect(legal('e4P')).toBe(false)
-    expect(legal('e2.', 'e4P', 'h5n')).toBe(false)
-    expect(legal('e2.', 'e4?')).toBe(false)
-    expect(legal()).toBe(false)
   })
 })
 
