@@ -25,12 +25,15 @@ jobs:
           sed -e '/@MainActor/,$d' -e 's/^import UIKit/import Foundation/' ../ios/RayBanClaude/Services/VideoCall.swift > VideoCall.swift && echo "}" >> VideoCall.swift
           swiftc -parse-as-library ../ios/RayBanClaude/Services/ChessCoach.swift VideoCall.swift ../.github/check-chess.swift -o chess && ./chess
       - name: Build
+        if: success() || failure()
+        id: build
         run: |
           brew install xcodegen >/dev/null 2>&1
           cd ios && xcodegen generate >/dev/null
           xcodebuild -project RayBanClaude.xcodeproj -scheme RayBanClaude -configuration Debug -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO ARCHS=x86_64 build > build.log 2>&1 || { grep "error:" build.log; exit 1; }
       - name: Screenshots
+        if: (success() || failure()) && steps.build.outcome == 'success'
         run: |
           UDID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("^iPhone [0-9]+ Pro$"))] | last | .udid')
           xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b >/dev/null
