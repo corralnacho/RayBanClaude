@@ -35,7 +35,9 @@ jobs:
       - name: Screenshots
         if: (success() || failure()) && steps.build.outcome == 'success'
         run: |
-          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("^iPhone [0-9]+ Pro$"))] | last | .udid')
+          xcrun simctl list devices available | grep iPhone
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("iPhone SE|mini"))] | last | .udid // empty')
+          [ -n "$UDID" ] || UDID=$(xcrun simctl create "Small" "$(xcrun simctl list devicetypes -j | jq -r '[.devicetypes[] | select(.name | test("iPhone SE"))] | last | .identifier')")
           xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b >/dev/null
           APP=com.raybanclaude.app
           xcrun simctl install "$UDID" ios/build/Build/Products/Debug-iphonesimulator/RayBanClaude.app
@@ -49,25 +51,12 @@ jobs:
             sips -Z 1100 -s format jpeg -s formatOptions 55 shot.png --out shot.jpg >/dev/null
             echo "BEGIN $NAME"; base64 -b 3000 -i shot.jpg; echo "END $NAME"
           }
-          WAIT=40 shoot warmup -demo
-          for LOOK in light dark; do
-            xcrun simctl ui "$UDID" appearance $LOOK
-            WAIT=9 shoot talk_$LOOK -demo
-            WAIT=9 shoot listening_$LOOK -demo -demoListening
-            WAIT=9 shoot study_$LOOK -demo -demoSuggestions
-            WAIT=9 shoot chess_$LOOK -demo -demoChess
-            WAIT=9 shoot hints_$LOOK -demo -demoChess -demoHints
-            WAIT=9 shoot setup_$LOOK -demo -demoChessSetup
-            WAIT=9 shoot settings_$LOOK -demo -demoSettings
-            WAIT=9 shoot history_$LOOK -demo -demoHistory
-            WAIT=9 shoot confirm_$LOOK -demo -demoConfirm -demoPhoto
-          done
-          SMALL=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("SE|mini|16e|17e"))] | first | .udid // empty')
-          if [ -n "$SMALL" ]; then
-            xcrun simctl shutdown "$UDID"; UDID=$SMALL; xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b >/dev/null
-            xcrun simctl install "$UDID" ios/build/Build/Products/Debug-iphonesimulator/RayBanClaude.app
-            WAIT=40 shoot warmsmall -demo
-            WAIT=9 shoot talk_small -demo -demoConfirm
-            WAIT=9 shoot chess_small -demo -demoChess
-          fi
+          WAIT=45 shoot warmup -demo
+          xcrun simctl ui "$UDID" appearance light
+          WAIT=15 shoot hints_small -demo -demoChess -demoHints
+          WAIT=15 shoot setup_small -demo -demoChessSetup
+          WAIT=15 shoot chess_small -demo -demoChess
+          WAIT=15 shoot talk_small -demo
+          WAIT=15 shoot study_small -demo -demoSuggestions
+          WAIT=15 shoot confirm_small -demo -demoConfirm -demoPhoto
           find ~/Library/Logs/DiagnosticReports -name 'RayBan*' | head
