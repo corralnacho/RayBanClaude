@@ -51,7 +51,10 @@ struct ContentView: View {
             .onChange(of: viewModel.config.keepScreenOn) { _, _ in updateIdleTimer() }
             .onChange(of: viewModel.config.wakeWordEnabled) { _, _ in updateIdleTimer() }
             .onChange(of: viewModel.chess.isRunning) { _, _ in updateIdleTimer() }
-            .onChange(of: scenePhase) { _, phase in viewModel.scenePhaseChanged(phase) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { viewModel.config.appearance.apply() }
+                viewModel.scenePhaseChanged(phase)
+            }
             .onAppear {
                 viewModel.config.appearance.apply()
                 // Default: the iPhone may lock – the app keeps listening through the glasses (pocket mode)
