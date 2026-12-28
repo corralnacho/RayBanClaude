@@ -197,6 +197,7 @@ final class SessionViewModel: ObservableObject {
         }
         if DemoMode.showChess {
             chess.showDemo()
+            config.chessHints = DemoMode.showHints
             chess.hintsOnly = DemoMode.showHints
         }
         if DemoMode.showPhoto { rayBanManager.showDemoPhoto() }
