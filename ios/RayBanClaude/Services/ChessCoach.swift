@@ -130,8 +130,8 @@ final class ChessCoach: ObservableObject {
     }
 
     func repeatMove() {
-        let words = showsHint ? hint : lastSaid
-        if !words.isEmpty { sayMove(words) }
+        // Only squares need to be said slowly and twice; a hint is an ordinary sentence
+        if showsHint { say(hint) } else if !lastSaid.isEmpty { sayMove(lastSaid) }
     }
 
     /// "Ver la jugada" while only hints are given

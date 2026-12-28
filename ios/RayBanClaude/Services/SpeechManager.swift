@@ -111,6 +111,8 @@ final class SpeechManager: NSObject, ObservableObject {
     /// The microphone button is held down: only letting go ends the sentence, not a pause
     private(set) var isHeld = false
     private var hasLetGo = false
+    /// Sound from the glasses arrives late over Bluetooth: keep recording this long after the button is let go
+    private static let bluetoothDelay: TimeInterval = 0.3
     /// After letting go, the last word may still be on its way through the recognition
     private static let lastWordWait: TimeInterval = 0.8
     /// Command came via the wake word → only the part after it counts
@@ -232,16 +234,25 @@ final class SpeechManager: NSObject, ObservableObject {
         isHeld = true
     }
 
-    /// The button was let go: send what was said right away
+    /// The button was let go: send what was said, without waiting for a pause
     func endHeldListening() {
         guard isHeld else { return }
         isHeld = false
         hasLetGo = true
         guard listenMode == .command else { return }
-        sink.set(nil)
-        recognitionRequest?.endAudio()
         let session = generation
         silenceTimer?.invalidate()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: Self.bluetoothDelay, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == session, !self.pauseHandled else { return }
+                self.finishHeldRecording(session: session)
+            }
+        }
+    }
+
+    private func finishHeldRecording(session: Int) {
+        sink.set(nil)
+        recognitionRequest?.endAudio()
         silenceTimer = Timer.scheduledTimer(withTimeInterval: Self.lastWordWait, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == session, !self.pauseHandled else { return }
