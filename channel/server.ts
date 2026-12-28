@@ -40,7 +40,7 @@ import { findTailscaleBindIp, findTailscaleName, isLocalRequest, phoneWarning } 
 import { addFact, cleanMemoryItems, forgetFact, MEMORY_TOOLS, memoryBlock, memoryKey } from './lib/memory.ts'
 import { localTime, weatherReport } from './lib/weather.ts'
 import {
-  fenFromPlacement, fromView, Game, gameOverText, isReadable, isSide, moveFromUci, parseRows, reviewText, spokenMove, viewRows, worstMoves,
+  fenFromPlacement, fromView, Game, gameOverText, hintText, isReadable, isSide, moveFromUci, parseRows, reviewText, spokenMove, viewRows, worstMoves,
   writtenMove,
 } from './lib/chess.ts'
 import type { Doubt, Side } from './lib/chess.ts'
@@ -247,6 +247,8 @@ interface ChessWire {
   readonly your_turn?: boolean
   /** The picture was no use: take another one right away */
   readonly again?: boolean
+  /** With a move: what the app says instead if the user wants only hints */
+  readonly hint?: string
 }
 
 type WireOut =
@@ -274,6 +276,9 @@ interface ActivityEntry {
   readonly hasImage?: boolean
 }
 
+/** A question may carry up to three photos: "image", "image2", "image3" */
+const MORE_IMAGES = [2, 3] as const
+
 interface Inbound {
   readonly id: string
   readonly text: string
@@ -282,6 +287,8 @@ interface Inbound {
   readonly modePrompt?: string
   readonly inReplyTo?: string
   readonly image?: { readonly path: string; readonly bytes: number }
+  /** Second and third photo of the same question */
+  readonly moreImages?: readonly { readonly path: string; readonly bytes: number }[]
   /** Frame sampled by live watching (not something the user said) */
   readonly watch?: boolean
   /** Picture for the chess game the app is following (nothing the user said) */
@@ -372,11 +379,18 @@ function filesOlderThan(dir: string, maxAgeMs: number): string[] {
   })
 }
 
+/** Under which name the further photos of a question are remembered: "ios-1", "ios-1+2", "ios-1+3" */
+function frameKeys(id: string): readonly string[] {
+  return [id, ...MORE_IMAGES.map(number => `${id}+${number}`)]
+}
+
 function discardFrame(id: string): void {
-  const path = frames.get(id)
-  if (!path) return
-  frames.delete(id)
-  removeFile(path)
+  frameKeys(id).forEach(key => {
+    const path = frames.get(key)
+    if (!path) return
+    frames.delete(key)
+    removeFile(path)
+  })
 }
 
 function sweepFrames(maxAgeMs: number): void {
@@ -665,7 +679,7 @@ async function chessMoved(game: Game, frame: string | undefined): Promise<void> 
   if (chess.game !== game || game.fen !== fen) return
   if (!move) return chessEvent({ event: 'look', frame, ...chessBoard(game) })
   game.suggested = move.lan
-  chessEvent({ event: 'move', frame, say: spokenMove(move), text: writtenMove(move), ...chessBoard(game) })
+  chessEvent({ event: 'move', frame, say: spokenMove(move), text: writtenMove(move), hint: hintText(move), ...chessBoard(game) })
   // Most likely the user plays exactly this: use the time until the opponent has moved
   if (!gameOverText(move.after, game.user)) void ponder(move.after)
 }
@@ -730,6 +744,8 @@ const INSTRUCTIONS = [
   'VISION:',
   '- The glasses do NOT film all the time. A photo (file_path) is attached only when the question sounds visual.',
   '  If you need to see something and there is no file_path, call request_photo instead of guessing; the photo arrives as the next message (request_id).',
+  '- With file_path_2 and file_path_3 the user took several photos for one question (e.g. a long exercise): Read them all, in this order, before you answer.',
+  '- A follow-up without file_path ("traducilo", "explicame la parte de abajo") is about the photo you saw last. Only if you no longer have it, call request_photo.',
   '- Describe what you see precisely: read visible text exactly (signs, screens, labels, prices), name brands and models.',
   '  If something is unclear, say so instead of guessing.',
   '',
@@ -1279,12 +1295,16 @@ function deliver(msg: Inbound): void {
     local_time: localTime(),
     ...(msg.mode && !isSampled ? { mode: msg.mode } : {}),
     ...(msg.image ? { file_path: msg.image.path } : {}),
+    ...Object.fromEntries((msg.moreImages ?? []).map(({ path }, i) => [`file_path_${MORE_IMAGES[i]}`, path])),
     ...(msg.inReplyTo ? { request_id: msg.inReplyTo } : {}),
     ...(msg.watch ? { watch: ENABLED } : {}),
     ...(msg.chess ? { chess: ENABLED } : {}),
   }
 
-  if (msg.image) frames.set(msg.id, msg.image.path)
+  ;[msg.image, ...msg.moreImages ?? []].forEach((image, i) => {
+    const key = frameKeys(msg.id)[i]
+    if (image && key) frames.set(key, image.path)
+  })
   if (msg.chess) {
     clearChessFrame()
     chess.frameId = msg.id
@@ -1322,7 +1342,7 @@ function resolveCapture(raw: unknown): string | undefined {
 }
 
 /** Builds an inbound message from form or JSON fields. */
-function buildInbound(get: (key: string) => unknown, image: Inbound['image'], isWatch = false): Inbound {
+function buildInbound(get: (key: string) => unknown, image: Inbound['image'], isWatch = false, moreImages: NonNullable<Inbound['moreImages']> = []): Inbound {
   // "1" from the upload form, true from the WebSocket – a chess picture without a picture is nothing
   const isChess = !!image && !isWatch && (get('chess') === ENABLED || get('chess') === true)
   return {
@@ -1333,6 +1353,7 @@ function buildInbound(get: (key: string) => unknown, image: Inbound['image'], is
     modePrompt: cleanText(get('mode_prompt'), C.MAX_MODE_PROMPT_CHARS) || undefined,
     inReplyTo: resolveCapture(get('in_reply_to')),
     image,
+    moreImages: isWatch || isChess ? [] : moreImages,
     watch: isWatch || undefined,
     chess: isChess || undefined,
     pressed: (isChess && (get('pressed') === ENABLED || get('pressed') === true)) || undefined,
@@ -1425,11 +1446,11 @@ async function handleUpload({ req }: Ctx): Promise<Response> {
     throw new HttpError(C.HTTP_BAD_REQUEST, 'Invalid form data')
   })
   const source = cleanSource(form.get('source'))
-  const file = form.get('image') ?? form.get('file')
-  const image = file instanceof Blob && file.size
-    ? saveImage(new Uint8Array(await file.arrayBuffer()), source)
-    : undefined
-  const msg = buildInbound(key => form.get(key), image)
+  const store = async (file: unknown): Promise<NonNullable<Inbound['image']> | undefined> =>
+    file instanceof Blob && file.size ? saveImage(new Uint8Array(await file.arrayBuffer()), source) : undefined
+  const image = await store(form.get('image') ?? form.get('file'))
+  const more = await Promise.all(MORE_IMAGES.map(number => store(form.get(`image${number}`))))
+  const msg = buildInbound(key => form.get(key), image, false, more.filter(entry => entry !== undefined))
   if (!msg.text && !image) throw new HttpError(C.HTTP_BAD_REQUEST, 'Text or image required')
   deliver(msg)
   return json({ ok: true, id: msg.id }, C.HTTP_ACCEPTED)
@@ -1541,12 +1562,16 @@ function wsChatMessage(ws: Socket, m: Readonly<Record<string, unknown>>): void {
   const isWatch = m.watch === true
   if (isWatch && !acceptsWatchFrame(ws)) return
   const source = cleanSource(m.source)
-  const rawImage = typeof m.image === 'string' ? m.image : ''
-  if (rawImage.length > C.MAX_IMAGE_BASE64_CHARS) throw new HttpError(C.HTTP_PAYLOAD_TOO_LARGE, `Image is too large (max. ${C.MAX_IMAGE_MB} MB)`)
-  if (rawImage && !RX.BASE64.test(rawImage)) throw new HttpError(C.HTTP_BAD_REQUEST, 'Image is not valid Base64')
-  if (isWatch && !rawImage) return
-  const image = rawImage ? saveImage(Buffer.from(rawImage, 'base64'), source) : undefined
-  const msg = buildInbound(key => m[key], image, isWatch)
+  const store = (raw: unknown): NonNullable<Inbound['image']> | undefined => {
+    if (typeof raw !== 'string' || !raw) return undefined
+    if (raw.length > C.MAX_IMAGE_BASE64_CHARS) throw new HttpError(C.HTTP_PAYLOAD_TOO_LARGE, `Image is too large (max. ${C.MAX_IMAGE_MB} MB)`)
+    if (!RX.BASE64.test(raw)) throw new HttpError(C.HTTP_BAD_REQUEST, 'Image is not valid Base64')
+    return saveImage(Buffer.from(raw, 'base64'), source)
+  }
+  const image = store(m.image)
+  if (isWatch && !image) return
+  const more = isWatch ? [] : MORE_IMAGES.map(number => store(m[`image${number}`])).filter(entry => entry !== undefined)
+  const msg = buildInbound(key => m[key], image, isWatch, more)
   if (!msg.text && !image) return
   deliver(msg)
   if (!isWatch) return

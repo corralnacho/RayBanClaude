@@ -22,6 +22,8 @@ final class ChessCoach: ObservableObject {
         let isYourTurn: Bool?
         /// The board could not be read: take another picture right away
         var needsAnother = false
+        /// With a move: a nudge towards it, for players who want to find it themselves
+        var hint: String?
     }
 
     @Published private(set) var isRunning = false
@@ -35,6 +37,12 @@ final class ChessCoach: ObservableObject {
     @Published private(set) var moveText = ""
     @Published private(set) var status = ""
     @Published private(set) var review = ""
+    /// Only hints instead of moves – can change in the middle of a game
+    @Published var hintsOnly = false { didSet { if hintsOnly != oldValue { isRevealed = false } } }
+    /// Hint for the current move, empty if the PC does not send any
+    @Published private(set) var hint = ""
+    /// The user gave up on the hint and asked for the move
+    @Published private(set) var isRevealed = false
     /// The game ended on the board and can still be reviewed
     @Published private(set) var canReview = false
 
@@ -55,8 +63,12 @@ final class ChessCoach: ObservableObject {
     private var awaitedFrame: String?
     private var lastSaid = ""
 
-    /// Without an answer from the PC, the next picture is taken after this time
+    /// Without an answer from the PC, the next picture is taken after this time (Claude reads wooden boards, that takes longer)
     private static let answerLimit: TimeInterval = 45
+    /// The PC reads this board by itself, in well under a second: then a missing answer is noticed much earlier
+    private static let quickAnswerLimit: TimeInterval = 12
+    private static let quickAnswer: TimeInterval = 5
+    private var answersQuickly = false
     /// Pause between two pictures, so both players have time to move
     private let pauseBetweenLooks: TimeInterval
     /// Shorter after a picture that was no use
@@ -88,9 +100,12 @@ final class ChessCoach: ObservableObject {
         isPressed = false
         needsAnother = false
         movedAt = nil
+        answersQuickly = false
         isRunning = true
         rows = []
         moveText = ""
+        hint = ""
+        isRevealed = false
         review = ""
         canReview = false
         lastSaid = ""
@@ -115,7 +130,51 @@ final class ChessCoach: ObservableObject {
     }
 
     func repeatMove() {
-        if !lastSaid.isEmpty { sayMove(lastSaid) }
+        // Only squares need to be said slowly and twice; a hint is an ordinary sentence
+        if showsHint { say(hint) } else if !lastSaid.isEmpty { sayMove(lastSaid) }
+    }
+
+    /// "Ver la jugada" while only hints are given
+    func reveal() {
+        isRevealed = true
+        repeatMove()
+    }
+
+    // MARK: What the screen shows
+
+    var showsHint: Bool { hintsOnly && !isRevealed && !hint.isEmpty }
+
+    /// "Alfil f1 → b5" → ("Alfil b5", "f1", "b5"); castling and results stay as they are
+    private var moveParts: (short: String, from: String, to: String)? {
+        let sides = moveText.components(separatedBy: " → ")
+        let start = (sides.first ?? "").components(separatedBy: " ")
+        guard sides.count == 2, start.count == 2 else { return nil }
+        return ("\(start[0]) \(sides[1])", start[1], String(sides[1].prefix(2)))
+    }
+
+    var headline: String {
+        if moveText.isEmpty { return isYourTurn || rows.isEmpty ? "Mirá el tablero" : "Juega el rival" }
+        guard isYourTurn else { return "Juega el rival" }
+        return showsHint ? hint : (moveParts?.short ?? moveText)
+    }
+
+    var detail: String {
+        guard !moveText.isEmpty else { return "" }
+        guard isYourTurn else { return hintsOnly ? "" : "Tu última: \(moveParts?.short ?? moveText)" }
+        return showsHint ? "" : (moveParts.map { "Desde \($0.from)" } ?? "")
+    }
+
+    /// Start and end of the suggested move as places in `rows`, counted from the top left
+    var markedSquares: Set<Int> {
+        guard isYourTurn, !showsHint, let parts = moveParts else { return [] }
+        return Set([parts.from, parts.to].compactMap(place))
+    }
+
+    private func place(of square: String) -> Int? {
+        let characters = Array(square)
+        guard characters.count == 2, let file = "abcdefgh".firstIndex(of: characters[0]), let rank = characters[1].wholeNumberValue else { return nil }
+        let index = (8 - rank) * 8 + "abcdefgh".distance(from: "abcdefgh".startIndex, to: file)
+        return side == .white ? index : 63 - index
     }
 
     /// The button of the glasses (or the one on the screen): the opponent has moved, or the user wants to hear it again
@@ -138,6 +197,8 @@ final class ChessCoach: ObservableObject {
         switch event.name {
         case "move":
             moveText = event.text ?? event.say ?? ""
+            hint = event.hint ?? ""
+            isRevealed = false
             status = "Te toca"
             movedAt = Date()
         case "over":
@@ -159,7 +220,7 @@ final class ChessCoach: ObservableObject {
         if let text = event.say {
             if event.name == "move" {
                 lastSaid = text
-                sayMove(text)
+                repeatMove()
             } else {
                 say(text)
             }
@@ -218,7 +279,18 @@ final class ChessCoach: ObservableObject {
             status = "Leyendo el tablero…"
             do {
                 try await sendPicture(id, picture, isPressed)
-                await wait(for: Self.answerLimit) { [weak self] in self?.awaitedFrame != id }
+                let sentAt = Date()
+                await wait(for: answersQuickly ? Self.quickAnswerLimit : Self.answerLimit) { [weak self] in self?.awaitedFrame != id }
+                guard !Task.isCancelled else { return }
+                if awaitedFrame == id {
+                    // The answer got lost: take the next picture right away instead of waiting for the usual pause
+                    awaitedFrame = nil
+                    answersQuickly = false
+                    needsAnother = true
+                    status = "La PC no respondió. Pruebo de nuevo"
+                } else if !needsAnother, Date().timeIntervalSince(sentAt) < Self.quickAnswer {
+                    answersQuickly = true
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 needsAnother = true
@@ -252,6 +324,7 @@ final class ChessCoach: ObservableObject {
         isRunning = true
         isYourTurn = true
         moveText = "Alfil f1 → b5"
+        hint = "Pensá en el alfil."
         status = "Te toca"
     }
 }

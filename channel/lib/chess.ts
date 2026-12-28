@@ -223,6 +223,40 @@ export function writtenMove(move: Move): string {
   return `${PIECES[move.piece]} ${move.from} → ${move.to}${move.promotion ? ` (${PIECES[move.promotion]?.toLowerCase()})` : ''}`
 }
 
+/** Rough worth of the pieces, for "this one is in danger" */
+const WORTH: Readonly<Record<string, number>> = { p: 1, n: 3, b: 3, r: 5, q: 9 }
+const YOUR_PIECES: Readonly<Record<string, string>> = { p: 'tu peón', n: 'tu caballo', b: 'tu alfil', r: 'tu torre', q: 'tu dama' }
+/** A pawn in danger is not worth a warning */
+const LEAST_WORTH = 3
+const THE_PIECES: Readonly<Record<string, string>> = { p: 'los peones', n: 'el caballo', b: 'el alfil', r: 'la torre', q: 'la dama', k: 'el rey' }
+
+/** The user's most valuable piece the opponent could win: attacked by something cheaper, or not protected at all */
+function pieceInDanger(game: Chess): string | undefined {
+  const user = game.turn()
+  const rival = other(user)
+  return game.board().flat()
+    .filter(square => square !== null)
+    .filter(({ color, type, square }) => {
+      const worth = WORTH[type] ?? 0
+      if (color !== user || worth < LEAST_WORTH) return false
+      const attackers = game.attackers(square, rival).map(from => WORTH[game.get(from)?.type ?? ''] ?? Infinity)
+      return attackers.length > 0 && (Math.min(...attackers) < worth || !game.isAttacked(square, user))
+    })
+    .sort((a, b) => (WORTH[b.type] ?? 0) - (WORTH[a.type] ?? 0))[0]?.type
+}
+
+/** A nudge in the direction of the best move that leaves the finding to the user */
+export function hintText(move: Move): string {
+  const after = new Chess(move.after)
+  if (after.isCheckmate()) return 'Hay mate en una.'
+  if (move.isCapture()) return 'Hay una captura buena.'
+  if (after.inCheck()) return 'Buscá un jaque.'
+  const danger = pieceInDanger(new Chess(move.before))
+  if (danger) return `Cuidado con ${YOUR_PIECES[danger]}.`
+  if (move.isKingsideCastle() || move.isQueensideCastle()) return 'Poné a salvo al rey.'
+  return `Pensá en ${THE_PIECES[move.piece]}.`
+}
+
 export function moveFromUci(fen: string, uci: string): Move | undefined {
   return new Chess(fen).moves({ verbose: true }).find(move => move.lan === uci)
 }

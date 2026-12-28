@@ -69,6 +69,8 @@ final class Chime {
         case watchOff
         /// A photo was taken: one short, high tick
         case photo
+        /// Claude is still working on the answer: one soft, low tone
+        case thinking
 
         var tones: [(frequency: Double, seconds: Double)] {
             switch self {
@@ -76,8 +78,11 @@ final class Chime {
             case .watchOn: return [(523, 0.09), (659, 0.09), (784, 0.16)]
             case .watchOff: return [(784, 0.09), (659, 0.09), (523, 0.16)]
             case .photo: return [(1568, 0.05), (2093, 0.06)]
+            case .thinking: return [(330, 0.12)]
             }
         }
+
+        var volume: Float { self == .thinking ? 0.25 : 0.7 }
     }
 
     static let shared = Chime()
@@ -86,7 +91,7 @@ final class Chime {
     func play(_ cue: Cue = .listening) {
         do {
             let player = try AVAudioPlayer(data: Chime.makeWAV(cue.tones))
-            player.volume = 0.7
+            player.volume = cue.volume
             player.play()
             self.player = player
         } catch {

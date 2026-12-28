@@ -1,30 +1,42 @@
 import SwiftUI
 
-struct TranscriptView: View {
-    let messages: [TranscriptMessage]
-    let fileRequest: @MainActor (String) -> URLRequest?
+/// The whole conversation, newest at the bottom
+struct HistoryView: View {
+    @ObservedObject var viewModel: SessionViewModel
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 8) {
-                    ForEach(messages) { message in
-                        MessageBubble(message: message, fileRequest: fileRequest).id(message.id)
-                    }
+        NavigationStack {
+            Group {
+                if viewModel.transcript.isEmpty {
+                    Text("Todavía no hay nada.").font(.system(size: 18)).foregroundStyle(Color.hudMuted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    messages
                 }
-                .padding(.vertical, 12)
-                .padding(.horizontal, 4)
             }
-            .onChange(of: messages.last?.id) { _, lastId in
-                guard let lastId else { return }
-                withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(lastId, anchor: .bottom) }
+            .background(Color.hudBackground.ignoresSafeArea())
+            .navigationTitle("Historial")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Listo") { dismiss() }.fontWeight(.semibold) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Borrar", role: .destructive) { viewModel.resetConversation() }.disabled(viewModel.transcript.isEmpty)
+                }
             }
         }
-        .background(Color.hudBackground.opacity(0.6))
-        .clipShape(RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous)
-            .strokeBorder(Color.hudLine, lineWidth: HUDMetrics.hairline))
-        .overlay(HUDCorners(length: 12).stroke(Color.hudCyan.opacity(0.75), lineWidth: 1.5))
+    }
+
+    private var messages: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                ForEach(viewModel.transcript) { message in
+                    MessageBubble(message: message, fileRequest: viewModel.bridge.fileRequest).id(message.id)
+                }
+            }
+            .padding(16)
+        }
+        .defaultScrollAnchor(.bottom)
     }
 }
 
@@ -36,7 +48,7 @@ struct MessageBubble: View {
         switch message.role {
         case .system:
             Text(message.text)
-                .font(.hudMono(11))
+                .font(.hudSmall(11))
                 .foregroundStyle(Color.hudMuted)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 2)
@@ -47,59 +59,27 @@ struct MessageBubble: View {
 
     private var isUser: Bool { message.role == .user }
 
-    /// You in gold, Claude in cyan
-    private var roleColor: Color { isUser ? .hudGold : .hudCyan }
-
     private var bubble: some View {
-        let shape = RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous)
-        return HStack(alignment: .bottom, spacing: 6) {
-            if isUser { Spacer(minLength: 60) }
-            VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    Text(isUser ? "Vos" : "Claude")
-                        .font(.hudMono(10, weight: .semibold))
-                        .tracking(1.2)
-                        .foregroundStyle(roleColor)
-                        .textCase(.uppercase)
-                    if isUser && !message.delivered {
-                        Image(systemName: "clock").font(.system(size: 8)).foregroundStyle(Color.hudMuted)
-                            .accessibilityLabel("enviando")
-                    }
-                }
+        HStack {
+            if isUser { Spacer(minLength: 50) }
+            VStack(alignment: .leading, spacing: 6) {
                 Text(message.text)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color.hudInk)
-                    .multilineTextAlignment(isUser ? .trailing : .leading)
+                    .font(.system(size: 17))
+                    .foregroundStyle(isUser ? Color.hudBackground : Color.hudInk)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-
                 ForEach(message.attachments) { attachment in
                     AttachmentView(attachment: attachment, request: fileRequest(attachment.path))
                 }
-
-                if !message.toolCalls.isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: "wrench.and.screwdriver").font(.system(size: 8))
-                        Text(message.toolCalls.prefix(2).joined(separator: ", ")).font(.hudMono(9))
-                        if message.toolCalls.count > 2 {
-                            Text("+\(message.toolCalls.count - 2)").font(.hudMono(9)).foregroundStyle(Color.hudMuted)
-                        }
-                    }
-                    .foregroundStyle(Color.hudCyan.opacity(0.75))
+                if isUser && !message.delivered {
+                    Label("Enviando", systemImage: "clock").font(.system(size: 13)).foregroundStyle(Color.hudBackground.opacity(0.85))
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(roleColor.opacity(isUser ? 0.1 : 0.07), in: shape)
-            // Glowing edge on the speaker's own side: Claude on the left, you on the right
-            .overlay(alignment: isUser ? .trailing : .leading) {
-                Rectangle().fill(roleColor).frame(width: 2).shadow(color: roleColor, radius: 3)
-            }
-            .overlay(shape.strokeBorder(roleColor.opacity(isUser ? 0.35 : 0.25), lineWidth: HUDMetrics.hairline))
-            .clipShape(shape)
-            if !isUser { Spacer(minLength: 60) }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(isUser ? Color.hudAccent : Color.hudSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            if !isUser { Spacer(minLength: 50) }
         }
-        .padding(.horizontal, 8)
     }
 }
 
@@ -117,10 +97,10 @@ struct AttachmentView: View {
                     .scaledToFit()
                     .frame(maxWidth: 200, maxHeight: 200)
                     .clipShape(RoundedRectangle(cornerRadius: HUDMetrics.radius))
-                    .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius).strokeBorder(Color.hudLineStrong, lineWidth: HUDMetrics.hairline))
+                    .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius).strokeBorder(Color.hudLine, lineWidth: HUDMetrics.hairline))
             } else {
                 Label(attachment.name, systemImage: attachment.isImage ? "photo" : "paperclip")
-                    .font(.hudMono(11))
+                    .font(.hudSmall(11))
                     .foregroundStyle(Color.hudInk.opacity(0.85))
             }
         }

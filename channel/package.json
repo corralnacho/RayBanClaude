@@ -1,6 +1,6 @@
 {
   "name": "raybanclaude-channel",
-  "version": "2.6.1",
+  "version": "2.7.0",
   "description": "RayBan Claude – channel for Claude Code: connects iPhone and Ray-Ban Meta Gen 2 to your Claude Code session",
   "license": "MIT",
   "type": "module",
