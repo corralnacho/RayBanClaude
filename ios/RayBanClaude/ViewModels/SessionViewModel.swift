@@ -113,10 +113,10 @@ final class SessionViewModel: ObservableObject {
     /// So long an answer may take before the soft tone starts, and so long until the next one
     private static let thinkingDelay: TimeInterval = 5
     private static let thinkingPause: TimeInterval = 6
-    /// The battery of the glasses is mentioned once, and again only after charging
-    private static let lowBattery = 20
+    /// The battery of the glasses is mentioned once per level, and again only after charging
+    private static let lowBatteryLevels = [12, 20]
     private static let chargedBattery = 30
-    private var warnedAboutBattery = false
+    private var warnedBatteryLevel = Int.max
     /// How long a notice waits for a quiet moment
     private static let quietLimit: TimeInterval = 300
     static let maxPhotos = 3
@@ -685,17 +685,26 @@ final class SessionViewModel: ObservableObject {
         if speechManager.listenMode == .command {
             speechManager.stopListening()
             goIdle()
-        } else {
+        } else if !refusesNewQuestion() {
             startListening()
         }
     }
 
+    /// While Claude works on an answer a new question would be lost – but a "confirmo" must always get through
+    private func refusesNewQuestion() -> Bool {
+        guard isProcessing, !awaitsConfirmation else { return false }
+        notice = "Claude todavía está respondiendo"
+        return true
+    }
+
     /// Push-to-talk: listens as long as the button is held, whatever pauses the user makes
     func beginHold() {
-        guard canTalk, !DemoMode.isActive else { return }
+        guard canTalk, !DemoMode.isActive, !refusesNewQuestion() else { return }
         speechManager.stopSpeaking()
         do {
             try speechManager.startHeldListening()
+            // Only now is the microphone really open: the sound says "talk" without looking at the screen
+            if !config.isSilent { Chime.shared.play() }
             isHolding = true
             state = .listening
             errorMessage = nil
@@ -821,7 +830,8 @@ final class SessionViewModel: ObservableObject {
         errorMessage = nil
         goIdle() // while Claude is thinking, the app keeps responding to "Hey Claude"
         // Like Meta AI: photo only if the question needs one – otherwise the camera stays off
-        let photos = await photosForQuestion(text)
+        let collected = takeCollectedPhotos()
+        let photos = collected.isEmpty ? await newPhoto(for: text) : collected
         do {
             let message = ClaudeBridge.Outgoing(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode,
                                                 image: photos.first, moreImages: Array(photos.dropFirst()))
@@ -832,6 +842,11 @@ final class SessionViewModel: ObservableObject {
                 try await bridge.sendQuestion(message)
             }
         } catch {
+            // Photos collected on purpose are not lost with the question; ones taken since then count more
+            if collectedPhotos.isEmpty, !collected.isEmpty {
+                collectedPhotos = collected
+                collectedAt = Date()
+            }
             errorMessage = error.localizedDescription
             finishProcessing()
         }
@@ -929,10 +944,14 @@ final class SessionViewModel: ObservableObject {
     }
 
     private func batteryChanged(to level: Int) {
-        if level >= Self.chargedBattery { warnedAboutBattery = false }
-        guard level > 0, level <= Self.lowBattery, !warnedAboutBattery, !DemoMode.isActive else { return }
-        warnedAboutBattery = true
-        let text = "A los lentes les queda \(level) por ciento de batería."
+        if level >= Self.chargedBattery { warnedBatteryLevel = .max }
+        // The lowest level reached counts, so a sudden drop gives one notice and not two
+        guard level > 0, !DemoMode.isActive,
+              let reached = Self.lowBatteryLevels.first(where: { level <= $0 }), reached < warnedBatteryLevel else { return }
+        warnedBatteryLevel = reached
+        let text = reached == Self.lowBatteryLevels.first
+            ? "Batería de los lentes al \(level) por ciento. Cargalos."
+            : "A los lentes les queda \(level) por ciento de batería."
         transcript.append(TranscriptMessage(role: .system, text: "🔋 \(text)"))
         notice = text
         Task { [weak self] in await self?.sayWhenQuiet(text) }
@@ -965,17 +984,20 @@ final class SessionViewModel: ObservableObject {
         }
         if Date().timeIntervalSince(collectedAt) > Self.collectedValidity { collectedPhotos = [] }
         guard collectedPhotos.count < Self.maxPhotos else {
+            notice = "Ya hay \(Self.maxPhotos) fotos listas"
             speak("Ya tengo \(Self.maxPhotos) fotos. Preguntame.")
             return
         }
         goIdle()
         notice = "Sacando la foto…"
         guard let photo = await takePhoto() else {
+            notice = "No pude sacar la foto"
             speak("No pude sacar la foto.")
             return
         }
         collectedPhotos.append(photo)
         collectedAt = Date()
+        notice = collectedPhotos.count == 1 ? "1 foto lista" : "\(collectedPhotos.count) fotos listas"
         speak(collectedPhotos.count == 1 ? "Una foto. Sumá otra o preguntame." : "\(collectedPhotos.count) fotos. Preguntame.")
     }
 
@@ -984,11 +1006,14 @@ final class SessionViewModel: ObservableObject {
         notice = "Fotos descartadas"
     }
 
-    /// Photos collected before, none if the question is about the one from just now, otherwise a fresh one if needed
-    private func photosForQuestion(_ text: String) async -> [Data] {
-        let collected = Date().timeIntervalSince(collectedAt) < Self.collectedValidity ? collectedPhotos : []
-        collectedPhotos = []
-        if !collected.isEmpty { return collected }
+    /// The photos taken in advance go out with the next question
+    private func takeCollectedPhotos() -> [Data] {
+        defer { collectedPhotos = [] }
+        return Date().timeIntervalSince(collectedAt) < Self.collectedValidity ? collectedPhotos : []
+    }
+
+    /// None if the question is about the photo from just now, otherwise a fresh one if needed
+    private func newPhoto(for text: String) async -> [Data] {
         let hasJustAsked = Date().timeIntervalSince(askedWithPhotoAt) < Self.sameImageValidity
         guard wantsImage(text), !(hasJustAsked && VisionIntent.isAboutLastImage(text)) else { return [] }
         return await photoForQuestion().map { [$0] } ?? []

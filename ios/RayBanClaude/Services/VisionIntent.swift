@@ -50,7 +50,9 @@ enum VisionIntent {
     private static let sameImagePhrases = [
         "esa foto", "la misma foto", "la ultima foto", "la foto anterior", "la foto de recien", "de la foto", "en la foto",
         "la parte de abajo", "la parte de arriba", "lo de abajo", "lo de arriba", "el de abajo", "el de arriba", "el que sigue", "la que sigue",
-        "traducilo", "traducila", "traducimelo", "explicamelo", "resolvelo", "resumilo", "de nuevo", "otra vez",
+        "traducilo", "traducila", "traducimelo", "explicamelo", "resolvelo", "resumilo",
+        // Not "de nuevo" alone: "leé el cartel de nuevo" is said after stepping closer and needs a new photo
+        "explicame de nuevo", "explicame otra vez", "explicalo de nuevo", "explicalo otra vez",
         "that photo", "same photo", "last photo", "the lower part", "the upper part",
     ]
     private static let newImagePhrases = ["otra foto", "nueva foto", "foto nueva", "mira de nuevo", "mira otra vez", "ahora", "new photo", "look again"]
