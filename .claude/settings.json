@@ -1,6 +1,10 @@
 {
   "permissions": {
-    "allow": ["Read(~/.claude/channels/raybanclaude/inbox/**)"]
+    "allow": ["Read(~/.claude/channels/raybanclaude/inbox/**)"],
+    "deny": [
+      "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.gnupg/**)", "Read(~/.claude/.credentials.json)",
+      "Read(~/.claude/channels/raybanclaude/.channel-token)", "Read(//**/.env)", "Read(//**/.env.local)"
+    ]
   },
   "hooks": {
     "PreToolUse": [

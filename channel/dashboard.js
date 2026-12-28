@@ -42,7 +42,9 @@ function renderPairing() {
     return
   }
   const img = $('qr')
-  img.src = '/api/pair.svg'
+  img.hidden = false
+  // A new address every time: the browser would keep showing the code with the old token
+  img.src = '/api/pair.svg?v=' + Date.now()
   img.onload = () => setStatus($('qr-hint'), 'Scan with the iPhone camera')
   img.onerror = () => setStatus($('qr-hint'), 'Could not generate QR code', 'bad')
   setStatus(hint, '🌍 Pairing via Tailscale (' + state.host + ') – works at home and away.', 'ok')

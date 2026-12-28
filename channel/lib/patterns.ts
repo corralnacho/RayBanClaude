@@ -139,6 +139,34 @@ export const SHELL_INSTALLS = /(^|[\s;&|(])((npm|pnpm|yarn|bun|bunx|npx|pip|pip3
 // https://regex101.com/?flavor=javascript&regex=%28%5E%7C%5B%5Cs%3B%26%7C%28%5D%29%28curl%7Cwget%7Cinvoke-webrequest%7Cinvoke-restmethod%7Ciwr%7Cirm%7Cssh%7Cscp%7Csftp%7Cftp%7Crsync%7Cmail%7Csendmail%7Csend-mailmessage%7Cnc%7Cncat%7Ctelnet%29%28%5Cs%7C%24%29&flags=im&testString=curl%20-X%20POST%20https%3A%2F%2Fx%0AInvoke-RestMethod%20y%0Assh%20host%0Ascp%20a%20b%0Agit%20diff%0Als
 export const SHELL_SENDS = /(^|[\s;&|(])(curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|ssh|scp|sftp|ftp|rsync|mail|sendmail|send-mailmessage|nc|ncat|telnet)(\s|$)/i
 
+// Shell command that replaces or moves files: at the start of a command, or a single ">" into a file. Matches: "mv a b", "ls; Move-Item a b", "echo x > notes.txt"; rejects: "echo x >> notes.txt", "bun test > /dev/null", "bun test 2>&1", "git log --format=%an<%ae>".
+// https://regex101.com/?flavor=javascript&regex=%28%5E%7C%5B%3B%26%7C%28%5Cn%5D%5Cs%2A%29%28sudo%5Cs%2B%29%3F%28mv%7Cmove%7Cmove-item%7Cmi%7Cren%7Crename%7Crename-item%7Cset-content%7Csc%7Cout-file%7Cdd%7Ctee%28%3F%21%5Cs%2B%28-a%7C--append%29%29%29%5Cs%7C%28%3F%3C%21%5B%3D%5C-%3C%3E%26%5Cd%5D%7C%3C%5B%5E%3C%3E%5Cs%5D%2A%29%3E%28%3F%21%5B%3E%26%3D%5D%29%5Cs%2A%28%3F%21%5C%2Fdev%5C%2Fnull%7C%5C%24null%7Cnul%5Cb%29%5CS&flags=im&testString=mv%20a%20b%0Als%3B%20Move-Item%20a%20b%0Aecho%20x%20%3E%20notes.txt%0Aecho%20x%20%3E%3E%20notes.txt%0Abun%20test%20%3E%20%2Fdev%2Fnull%0Abun%20test%202%3E%261%0Agit%20log%20--format%3D%25an%3C%25ae%3E
+export const SHELL_OVERWRITES = /(^|[;&|(\n]\s*)(sudo\s+)?(mv|move|move-item|mi|ren|rename|rename-item|set-content|sc|out-file|dd|tee(?!\s+(-a|--append)))\s|(?<![=\-<>&\d]|<[^<>\s]*)>(?![>&=])\s*(?!\/dev\/null|\$null|nul\b)\S/i
+
+// Shell command that hands code to another program, where these patterns cannot look inside. Matches: "python -c x", "node -e y", "bash -lc z", "powershell -Command w", "cmd /c del a"; rejects: "python -m pytest", "bun test", "node server.js", "powershell -File setup.ps1".
+// https://regex101.com/?flavor=javascript&regex=%28%5E%7C%5B%5Cs%3B%26%7C%28%5D%29%28%28python%5B%5Cd.%5D%2A%7Cpy%7Cnode%7Cbun%7Cdeno%7Cruby%7Cperl%7Cphp%29%28%5C.exe%29%3F%5Cs%2B%28-%5CS%2B%5Cs%2B%29%2A%28-c%7C-e%7C-p%7C-r%7C--eval%7C--print%7Ceval%29%28%5Cs%7C%24%29%7C%28ba%7Cz%7Cda%7Ck%29%3Fsh%28%5C.exe%29%3F%5Cs%2B-%5Cw%2Ac%28%5Cs%7C%24%29%7C%28powershell%7Cpwsh%29%28%5C.exe%29%3F%5Cs%2B%28%3F%21.%2A-file%5Cs%29%7Ccmd%28%5C.exe%29%3F%5Cs%2B%5C%2F%5C%2F%3F%5Bck%5D%28%5Cs%7C%24%29%7C%28iex%7Cinvoke-expression%7Ceval%29%5Cs%29&flags=im&testString=python%20-c%20x%0Anode%20-e%20y%0Abash%20-lc%20z%0Apowershell%20-Command%20w%0Acmd%20%2Fc%20del%20a%0Apython%20-m%20pytest%0Abun%20test%0Anode%20server.js%0Apowershell%20-File%20setup.ps1
+export const SHELL_RUNS_CODE = /(^|[\s;&|(])((python[\d.]*|py|node|bun|deno|ruby|perl|php)(\.exe)?\s+(-\S+\s+)*(-c|-e|-p|-r|--eval|--print|eval)(\s|$)|(ba|z|da|k)?sh(\.exe)?\s+-\w*c(\s|$)|(powershell|pwsh)(\.exe)?\s+(?!.*-file\s)|cmd(\.exe)?\s+\/\/?[ck](\s|$)|(iex|invoke-expression|eval)\s)/i
+
+// Shell command that touches keys or passwords. Matches: "cat ~/.ssh/id_rsa", "type .env"; rejects: "cat .env.example", "cat environment.ts".
+// https://regex101.com/?flavor=javascript&regex=%5C.%28ssh%7Caws%7Cgnupg%7Cchannel-token%7Ccredentials%5C.json%29%5Cb%7C%28%5E%7C%5B%5Cs%5C%2F%5C%5C%5C%22%27%3D%5D%29%5C.env%28%5C.local%7C%5C.production%29%3F%28%3F%3D%24%7C%5B%5Cs%5C%22%27%3B%26%7C%29%5D%29&flags=im&testString=cat%20~%2F.ssh%2Fid_rsa%0Atype%20.env%0Acat%20.env.example%0Acat%20environment.ts
+export const SHELL_SECRETS = /\.(ssh|aws|gnupg|channel-token|credentials\.json)\b|(^|[\s\/\\\"'=])\.env(\.local|\.production)?(?=$|[\s\"';&|)])/i
+
+// Every folder a shell command changes to (2nd group, may be quoted). Matches: "cd src && ls", "cd /d D:\\x", "git -C ../other status"; rejects: "git checkout x", "abcd src".
+// https://regex101.com/?flavor=javascript&regex=%28%5E%7C%5B%3B%26%7C%28%5Cn%5D%5Cs%2A%29%28%3F%3A%28%3F%3Acd%7Cchdir%7Cpushd%7Csl%7Cset-location%7Cpush-location%29%5Cs%2B%28%3F%3A%5C%2Fd%5Cs%2B%7C-%28%3F%3Aliteral%29%3Fpath%5Cs%2B%29%3F%7Cgit%5Cs%2B-C%5Cs%2B%29%28%5C%22%5B%5E%5C%22%5D%2A%5C%22%7C%27%5B%5E%27%5D%2A%27%7C%5B%5E%5Cs%3B%26%7C%29%5D%2B%29&flags=gim&testString=cd%20src%20%26%26%20ls%0Acd%20%2Fd%20D%3A%5C%5Cx%0Agit%20-C%20..%2Fother%20status%0Agit%20checkout%20x%0Aabcd%20src
+export const SHELL_GOES_TO = /(^|[;&|(\n]\s*)(?:(?:cd|chdir|pushd|sl|set-location|push-location)\s+(?:\/d\s+|-(?:literal)?path\s+)?|git\s+-C\s+)(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)/gi
+
+// Variable inside a path, which only the shell can resolve. Matches: "$HOME/x", "%TEMP%"; rejects: "src/lib".
+// https://regex101.com/?flavor=javascript&regex=%5B%24%25%60%5D&flags=m&testString=%24HOME%2Fx%0A%25TEMP%25%0Asrc%2Flib
+export const PATH_VARIABLE = /[$%`]/
+
+// Windows drive as Git Bash writes it. Matches: "/c/Users/x"; rejects: "/home/x", "C:/Users".
+// https://regex101.com/?flavor=javascript&regex=%5E%5C%2F%28%5Ba-z%5D%29%28%3F%3D%5C%2F%7C%24%29&flags=im&testString=%2Fc%2FUsers%2Fx%0A%2Fhome%2Fx%0AC%3A%2FUsers
+export const GIT_BASH_DRIVE = /^\/([a-z])(?=\/|$)/i
+
+// Accents after splitting letters from them (NFD). Matches: the accent in "Córdoba"; rejects: "Cordoba".
+// https://regex101.com/?flavor=javascript&regex=%5B%5Cu0300-%5Cu036f%5D&flags=gm&testString=Co%CC%81rdoba%0ACordoba
+export const ACCENTS = /[\u0300-\u036f]/g
+
 // ── Chess ──
 
 // One row of a chessboard: 8 squares, piece letters (white upper case), "." empty, "?" unreadable. Matches: "rnbqkbnr", "..P?...."; rejects: "rnbqkbn", "8".

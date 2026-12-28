@@ -33,7 +33,7 @@ import type { Server as BunServer, ServerWebSocket } from 'bun'
 import { renderSVG } from 'uqr'
 import * as C from './lib/constants.ts'
 import * as RX from './lib/patterns.ts'
-import { loadConfig } from './lib/config.ts'
+import { isAllowedPath, loadConfig } from './lib/config.ts'
 import type { WatchConfig } from './lib/config.ts'
 import { writeGrant } from './lib/grants.ts'
 import { findTailscaleBindIp, findTailscaleName, isLocalRequest, phoneWarning } from './lib/network.ts'
@@ -396,15 +396,21 @@ sweepOutbox()
 setInterval(() => sweepFrames(C.FRAME_TTL_MS), C.FRAME_SWEEP_MS).unref()
 setInterval(sweepOutbox, C.MS_PER_HOUR).unref()
 
-/** Copies files attached by Claude into the outbox and returns URLs for the app. */
+/**
+ * Copies files attached by Claude into the outbox and returns URLs for the app. Only from the project folders and from
+ * where this program saves things: text in front of the camera must not get any other file off this PC.
+ */
 function stageAttachments(paths: unknown): readonly Attachment[] {
   if (!Array.isArray(paths)) return []
+  const { allowedFolders, saveFolder } = loadConfig()
   return paths
     .slice(0, C.MAX_ATTACHMENTS)
     .filter((p): p is string => typeof p === 'string' && !!p)
     .map(p => {
       const ext = extname(p).toLowerCase()
       if (!ATTACH_EXT.has(ext)) throw new Error(`File type ${ext || '(no extension)'} is not allowed as an attachment`)
+      // Checked before anything is said about the file. isAllowedPath follows links to where they lead.
+      if (!isAllowedPath(p, [...allowedFolders, saveFolder])) throw new Error(`${basename(p)} is outside the allowed folders (glasses.config.json) and cannot be sent. Tell the user; do not copy it elsewhere.`)
       const st = statSync(p)
       if (!st.isFile()) throw new Error(`${basename(p)} is not a file`)
       if (st.size > C.MAX_ATTACHMENT_BYTES) throw new Error(`${basename(p)} is larger than ${C.MAX_ATTACHMENT_MB} MB`)
@@ -481,12 +487,28 @@ function watchPrompt(): string {
 }
 
 // ── Chess: following a game ───────────────────────────────────────────────────
-const chess = { game: undefined as Game | undefined, frameId: '', blind: 0, isPressed: false, localMisses: 0, reader: 'unknown' as 'unknown' | 'pc' | 'claude', receivedAt: 0 }
+const chess = { game: undefined as Game | undefined, frameId: '', blind: 0, isPressed: false, localMisses: 0, reader: 'unknown' as 'unknown' | 'pc' | 'claude', receivedAt: 0, review: 0 }
+
+/** The latest answer to a picture. The app waits for it, so a short drop of the connection must not swallow it. */
+const chessAnswer = { message: undefined as WireOut | undefined, at: 0, isSent: false }
 
 function chessEvent(wire: ChessWire): void {
   const message = { type: 'chess', ...wire } as const
-  if (!broadcast(message) && wire.say) holdReply(message)
+  const isSent = broadcast(message) > 0
+  if (wire.frame) Object.assign(chessAnswer, { message, at: Date.now(), isSent })
+  else if (!isSent && wire.say) holdReply(message)
   if (wire.say) logActivity({ direction: 'out', source: 'chess', text: `♟ ${wire.text ?? wire.say}` })
+}
+
+/**
+ * After a reconnect: the answer the app never got. If it was sent shortly before, it may have gone into a dead
+ * connection – then it is sent again; hearing a move twice does no harm, waiting for it does.
+ */
+function resendChessAnswer(ws: Socket): void {
+  const { message, at, isSent } = chessAnswer
+  if (!message || Date.now() - at > (isSent ? C.CHESS_RESEND_MS : C.HELD_REPLY_TTL_MS)) return
+  chessAnswer.isSent = true
+  ws.send(JSON.stringify(message))
 }
 
 function chessBoard(game: Game): Pick<ChessWire, 'rows' | 'your_turn'> {
@@ -502,6 +524,9 @@ function clearChessFrame(): string | undefined {
 
 function startChess(rawSide: unknown): void {
   const user: Side = isSide(rawSide) ? rawSide : 'w'
+  // A review of the last game would keep the engine busy
+  chess.review++
+  chessAnswer.message = undefined
   clearChessFrame()
   const game = new Game(user)
   chess.game = game
@@ -518,6 +543,7 @@ function stopChess(wantsReview: boolean): void {
   chess.game = undefined
   stopPondering()
   clearChessFrame()
+  chessAnswer.message = undefined
   chessEvent({ event: 'stopped' })
   log('♟ Chess stopped')
   if (game && wantsReview) void reviewChess(game)
@@ -525,11 +551,16 @@ function stopChess(wantsReview: boolean): void {
 }
 
 async function reviewChess(game: Game): Promise<void> {
+  const run = ++chess.review
   try {
-    const mistakes = await worstMoves(game.played, game.user, fen => evaluate(fen, C.CHESS_REVIEW_TIME_MS))
+    const mistakes = await worstMoves(game.played, game.user, fen => {
+      if (chess.review !== run) throw new Error('a new game has started')
+      return evaluate(fen, C.CHESS_REVIEW_TIME_MS)
+    })
     chessEvent({ event: 'review', say: reviewText(mistakes, game.played.filter(move => move.color === game.user).length) })
   } catch (e) {
-    log(`Chess review failed: ${errorText(e)}`)
+    log(`Chess review ended: ${errorText(e)}`)
+    if (chess.review !== run) return
     chessEvent({ event: 'review', say: 'No pude repasar la partida.' })
   }
 }
@@ -855,7 +886,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        place: { type: 'string', description: 'Name of the town only, e.g. "Villa Ballester". Never an address or coordinates.' },
+        place: { type: 'string', description: 'Town, province, country – e.g. "Córdoba, Córdoba, Argentina". Many towns share a name, so add province and country whenever you know them. Never an address or coordinates.' },
       },
       required: ['place'],
     },
@@ -1593,6 +1624,7 @@ function serve(hostname: string): BunServer<WsData> {
           watch: watchWire(config.watch), phone_actions: config.phoneActions,
         } satisfies WireOut))
         flushHeldReplies(ws)
+        resendChessAnswer(ws)
       },
       close(ws) {
         clients.delete(ws)

@@ -2,7 +2,7 @@
  * Central constants of the channel server (limits, times, HTTP status codes).
  */
 
-export const VERSION = '2.6.0'
+export const VERSION = '2.6.1'
 export const SERVER_NAME = 'raybanclaude'
 
 // ── Units ──────────────────────────────────────────────────────────────
@@ -81,6 +81,8 @@ export const WATCH_MIN_CHANGE_PERCENT = { fallback: 6, min: 0, max: 100 } as con
 /** A reply that finds no app connected is kept this long and delivered when the app is back. */
 export const HELD_REPLY_TTL_MS = 180_000
 export const MAX_HELD_REPLIES = 5
+/** The phone can be gone for a while before this PC notices: a chess answer this fresh is sent again when it comes back */
+export const CHESS_RESEND_MS = 20_000
 /** Message ids remembered, so a question the app sends twice after a drop reaches Claude once. */
 export const MAX_SEEN_IDS = 100
 
@@ -112,6 +114,8 @@ export const MAX_MEMORY_ITEM_CHARS = 300
 
 // ── Weather (Open-Meteo) ───────────────────────────────────────────────────
 export const WEATHER_TIMEOUT_MS = 6000
+/** Towns of the same name to choose from */
+export const WEATHER_SAME_NAMES = 10
 export const WEATHER_CACHE_MINUTES = 10
 export const WEATHER_CACHE_PLACES = 20
 export const WEATHER_FORECAST_DAYS = 4

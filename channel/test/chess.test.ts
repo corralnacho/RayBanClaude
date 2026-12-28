@@ -11,7 +11,7 @@ import {
   fenFromPlacement, fullMove, Game, gameOverText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
 } from '../lib/chess.ts'
 import type { Side } from '../lib/chess.ts'
-import { evaluate, stopEngine } from '../lib/engine.ts'
+import { crashEngine, evaluate, stopEngine } from '../lib/engine.ts'
 import { bestMove, ponder } from '../lib/ponder.ts'
 
 afterAll(stopEngine)
@@ -236,6 +236,39 @@ describe('Stockfish', () => {
     expect(reviewText(mistakes, 3)).toContain('En tu jugada 3 moviste caballo de ge ocho a efe seis. Convenía')
     expect(reviewText([], 0)).toContain('No llegué a ver')
   }, ENGINE_TEST_TIMEOUT_MS)
+})
+
+describe('the engine under trouble', () => {
+  test('a crash is noticed at once and a new engine answers', async () => {
+    await evaluate(DEFAULT_POSITION, 50)
+    const started = performance.now()
+    const answer = evaluate(DEFAULT_POSITION, 1500)
+    await Bun.sleep(200)
+    crashEngine()
+    expect((await answer).best).toMatch(/^[a-h][1-8][a-h][1-8]$/)
+    // Before, only the time limit of 6.5 s ended this
+    expect(performance.now() - started).toBeLessThan(5000)
+  }, ENGINE_TEST_TIMEOUT_MS)
+
+  test('a stopped engine stays stopped', async () => {
+    const answer = evaluate(DEFAULT_POSITION, 1500)
+    await Bun.sleep(300)
+    stopEngine()
+    await expect(answer).rejects.toThrow('was stopped')
+  }, ENGINE_TEST_TIMEOUT_MS)
+
+  test('a review can be given up after the current position', async () => {
+    const chess = new Chess()
+    ;['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6'].forEach(move => chess.move(move))
+    const asked: string[] = []
+    const review = worstMoves(chess.history({ verbose: true }), 'w', async fen => {
+      asked.push(fen)
+      if (asked.length > 1) throw new Error('new game')
+      return { best: 'e2e4', score: 0 }
+    })
+    await expect(review).rejects.toThrow('new game')
+    expect(asked).toHaveLength(2)
+  })
 })
 
 describe('photos that could not be read', () => {

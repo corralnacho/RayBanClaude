@@ -21,9 +21,12 @@ interface Engine {
   readonly proc: Subprocess<'pipe', 'pipe', 'ignore'>
   buffer: string
   onLine: (line: string) => void
-  /** Ends the running search when the engine is stopped */
-  onStop: () => void
+  /** Ends the running search when the engine is stopped or gone */
+  onStop: (reason: Error) => void
 }
+
+/** The engine ended or fell silent without being asked to – a new one can answer. */
+class EngineLost extends Error {}
 
 const shared = { engine: undefined as Engine | undefined, queue: Promise.resolve() as Promise<unknown> }
 
@@ -32,20 +35,29 @@ function say(engine: Engine, line: string): void {
   engine.proc.stdin.flush()
 }
 
-export function stopEngine(): void {
+function endEngine(reason: Error): void {
   const { engine } = shared
   shared.engine = undefined
   engine?.proc.kill()
-  engine?.onStop()
+  engine?.onStop(reason)
+}
+
+export function stopEngine(): void {
+  endEngine(new Error('The chess engine was stopped'))
+}
+
+/** For tests: the process ends without anybody having asked for it. */
+export function crashEngine(): void {
+  shared.engine?.proc.kill()
 }
 
 /** Resolves with the first line `pick` accepts; a silent engine is stopped, the next search starts a new one. */
 function waitForLine<TValue>(engine: Engine, timeoutMs: number, pick: (line: string) => TValue | undefined): Promise<TValue> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(stopEngine, timeoutMs)
-    engine.onStop = () => {
+    const timer = setTimeout(() => endEngine(new EngineLost('The chess engine did not answer')), timeoutMs)
+    engine.onStop = reason => {
       clearTimeout(timer)
-      reject(new Error('The chess engine was stopped or did not answer'))
+      reject(reason)
     }
     engine.onLine = line => {
       const value = pick(line)
@@ -63,6 +75,10 @@ async function runningEngine(): Promise<Engine> {
   const proc = Bun.spawn([process.execPath, ENGINE_FILE], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', windowsHide: true })
   const engine: Engine = { proc, buffer: '', onLine: () => undefined, onStop: () => undefined }
   shared.engine = engine
+  // It may also end by itself (crash, killed by the system): nobody has to wait for that
+  void proc.exited.then(() => {
+    if (shared.engine === engine) endEngine(new EngineLost('The chess engine ended unexpectedly'))
+  })
   const decoder = new TextDecoder()
   void proc.stdout.pipeTo(new WritableStream({
     write(chunk) {
@@ -100,9 +116,12 @@ async function search(fen: string, moveTimeMs: number): Promise<Evaluation> {
   return { best: best === '(none)' ? '' : best, score: seen.score }
 }
 
-/** Best move and score for a position. */
+/** Best move and score for a position. If the engine is lost on the way, a new one gets the same question once. */
 export function evaluate(fen: string, moveTimeMs: number): Promise<Evaluation> {
-  const result = shared.queue.then(() => search(fen, moveTimeMs))
+  const result = shared.queue.then(() => search(fen, moveTimeMs)).catch((e: unknown) => {
+    if (e instanceof EngineLost) return search(fen, moveTimeMs)
+    throw e
+  })
   shared.queue = result.catch(() => undefined)
   return result
 }

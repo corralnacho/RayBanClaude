@@ -511,7 +511,14 @@ export async function worstMoves(
   evaluatePosition: (fen: string) => Promise<{ readonly best: string; readonly score: number }>,
 ): Promise<Mistake[]> {
   const own = played.filter(move => move.color === user)
-  const rated = await Promise.all(own.map(async (move, index) => {
+  // One after the other: if `evaluatePosition` gives up, nothing is left waiting in front of a new game
+  const rated = await own.reduce<Promise<readonly (Mistake | undefined)[]>>(async (previous, move, index) => [...await previous, await rate(move, index)], Promise.resolve([]))
+  return rated
+    .filter((entry): entry is Mistake => !!entry && entry.loss >= CHESS_MIN_LOSS)
+    .sort((a, b) => b.loss - a.loss)
+    .slice(0, CHESS_WORST_MOVES)
+
+  async function rate(move: Move, index: number): Promise<Mistake | undefined> {
     const before = await evaluatePosition(move.before)
     const better = moveFromUci(move.before, before.best)
     if (!better || better.lan === move.lan) return undefined
@@ -519,11 +526,7 @@ export async function worstMoves(
     // After the user's move it is the opponent's turn, so a good score there is bad for the user
     const reached = after.isCheckmate() ? before.score : after.isGameOver() ? 0 : -(await evaluatePosition(move.after)).score
     return { number: index + 1, played: move, better, loss: capped(before.score) - capped(reached) }
-  }))
-  return rated
-    .filter((entry): entry is Mistake => !!entry && entry.loss >= CHESS_MIN_LOSS)
-    .sort((a, b) => b.loss - a.loss)
-    .slice(0, CHESS_WORST_MOVES)
+  }
 }
 
 export function reviewText(mistakes: readonly Mistake[], ownMoves: number): string {

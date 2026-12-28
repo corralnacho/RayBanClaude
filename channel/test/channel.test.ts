@@ -572,6 +572,24 @@ describe('Memory', () => {
   })
 })
 
+describe('attachments', () => {
+  test('only files from the project folders and the save folder leave the PC', async () => {
+    const outside = join(home, 'private.txt')
+    writeFileSync(outside, 'private')
+    mkdirSync(saveFolder, { recursive: true })
+    const saved = join(saveFolder, 'notes.md')
+    writeFileSync(saved, 'notes')
+    const { ws, inbox } = await openSocket()
+    const refused = await rpc('tools/call', { name: 'reply', arguments: { text: 'Here', files: [outside] } })
+    expect(refused.isError).toBe(true)
+    expect(JSON.stringify(refused)).toContain('outside the allowed folders')
+    expect((await rpc('tools/call', { name: 'reply', arguments: { text: 'Your notes', files: [saved] } })).isError).toBeFalsy()
+    expect(await waitFor(() => inbox.find(m => m.text === 'Your notes'), 'reply with file')).toMatchObject({ files: [{ name: 'notes.md' }] })
+    rmSync(saved)
+    ws.close()
+  })
+})
+
 describe('short connection drops', () => {
   test('a reply without a connected app is delivered after the reconnect', async () => {
     const result = await rpc('tools/call', { name: 'reply', arguments: { text: 'Kept for you' } })
@@ -733,6 +751,30 @@ describe('Chess', () => {
     await waitFor(() => inbox.find(m => m.type === 'chess' && m.event === 'stopped'), 'stopped')
     expect(received.some(m => (m.params?.meta as Record<string, string> | undefined)?.message_id === 'chess-late')).toBe(false)
     ws.close()
+  })
+
+  test('an answer the phone could not hear comes with the reconnect, and only while its game runs', async () => {
+    const first = await openSocket()
+    first.ws.send(JSON.stringify({ type: 'chess_start', color: 'w' }))
+    await waitFor(() => first.inbox.find(m => m.type === 'chess' && m.event === 'started'), 'started')
+    // Uploaded, but the connection drops before the answer
+    const closed = new Promise(resolve => first.ws.addEventListener('close', resolve))
+    first.ws.close()
+    await closed
+    await Bun.sleep(POLL_MS)
+    await shoot('drop-1', FAKE_JPEG)
+    await Bun.sleep(POLL_MS * 5)
+    const second = await openSocket()
+    expect(await waitFor(() => second.inbox.find(m => m.frame === 'drop-1'), 'answer after the reconnect')).toMatchObject({ event: 'look', again: true })
+    // Sent, but perhaps into a dead connection: once more
+    const third = await openSocket()
+    await waitFor(() => third.inbox.find(m => m.frame === 'drop-1'), 'answer sent again')
+    third.ws.send(JSON.stringify({ type: 'chess_stop' }))
+    await waitFor(() => third.inbox.find(m => m.type === 'chess' && m.event === 'stopped'), 'stopped')
+    const fourth = await openSocket()
+    await Bun.sleep(POLL_MS * 5)
+    expect(fourth.inbox.some(m => m.type === 'chess')).toBe(false)
+    ;[second, third, fourth].forEach(({ ws }) => ws.close())
   })
 
   test('chess_best_move answers a single question', async () => {

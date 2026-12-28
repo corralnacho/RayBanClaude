@@ -3,8 +3,9 @@
  *
  * Active only when Claude Code was started by `start-glasses` (RAYBANCLAUDE_VOICE=1):
  *  - file edits outside the allowed project folders are refused,
- *  - shell commands started outside the allowed folders are refused,
- *  - shell commands that delete, discard work, push/publish, install or send are refused
+ *  - shell commands started outside the allowed folders, or changing to another one, are refused,
+ *  - shell commands that delete, overwrite, discard work, push/publish, install, send, touch
+ *    keys or hand code to another program are refused
  *    until the user has heard the action read back and said "confirm" (`confirm_action`
  *    tool → one-time grant for exactly that command, see grants.ts).
  *
@@ -12,8 +13,13 @@
  * Claude gets (server.ts) – not a sandbox.
  */
 
+import { homedir } from 'os'
+import { resolve } from 'path'
 import { isAllowedPath } from './config.ts'
-import { SHELL_DELETES, SHELL_DISCARDS, SHELL_INSTALLS, SHELL_PUBLISHES, SHELL_SENDS } from './patterns.ts'
+import {
+  GIT_BASH_DRIVE, PATH_VARIABLE, SHELL_DELETES, SHELL_DISCARDS, SHELL_GOES_TO, SHELL_INSTALLS, SHELL_OVERWRITES, SHELL_PUBLISHES, SHELL_RUNS_CODE,
+  SHELL_SECRETS, SHELL_SENDS,
+} from './patterns.ts'
 
 export const VOICE_ENV = 'RAYBANCLAUDE_VOICE'
 export const VOICE_ON = '1'
@@ -37,10 +43,13 @@ const SHELL_TOOLS = new Set(['Bash', 'PowerShell'])
 
 const RISKS: readonly { readonly pattern: RegExp; readonly what: string }[] = [
   { pattern: SHELL_DELETES, what: 'deletes files or data' },
+  { pattern: SHELL_OVERWRITES, what: 'overwrites or moves files' },
   { pattern: SHELL_DISCARDS, what: 'throws away work in git' },
   { pattern: SHELL_PUBLISHES, what: 'pushes or publishes' },
   { pattern: SHELL_INSTALLS, what: 'installs software' },
   { pattern: SHELL_SENDS, what: 'sends data to another machine' },
+  { pattern: SHELL_SECRETS, what: 'touches keys or passwords' },
+  { pattern: SHELL_RUNS_CODE, what: 'runs code that cannot be checked beforehand' },
 ]
 
 function text(raw: unknown): string {
@@ -56,6 +65,24 @@ function decideFile(input: Record<string, unknown>, folders: readonly string[]):
   }
 }
 
+/** Where a `cd` leads, undefined if only the shell knows (variables) */
+function folderAfter(from: string, raw: string): string | undefined {
+  const target = raw.replaceAll('"', '').replaceAll("'", '')
+  if (target === '-') return from
+  if (PATH_VARIABLE.test(target)) return undefined
+  const local = process.platform === 'win32' ? target.replace(GIT_BASH_DRIVE, '$1:/') : target
+  return local.startsWith('~') ? resolve(homedir(), `.${local.slice(1)}`) : resolve(from, local)
+}
+
+/** The first folder outside the allowed ones a command changes to */
+function strayFolder(command: string, cwd: string, folders: readonly string[]): string | undefined {
+  return [...command.matchAll(SHELL_GOES_TO)].reduce<{ readonly at: string; readonly stray?: string }>((state, [, , target = '']) => {
+    if (state.stray) return state
+    const next = folderAfter(state.at, target)
+    return next && isAllowedPath(next, folders) ? { at: next } : { at: state.at, stray: target }
+  }, { at: cwd }).stray
+}
+
 function decideShell(input: Record<string, unknown>, cwd: string, folders: readonly string[], consume: ConsumeGrant): Decision | null {
   if (!cwd || !isAllowedPath(cwd, folders)) {
     return {
@@ -64,6 +91,14 @@ function decideShell(input: Record<string, unknown>, cwd: string, folders: reado
     }
   }
   const command = text(input.command)
+  const stray = strayFolder(command, cwd, folders)
+  if (stray) {
+    return {
+      permissionDecision: 'deny',
+      permissionDecisionReason: `Voice mode: this command goes to ${stray}, which is not one of the allowed project folders (glasses.config.json). `
+        + 'If it is one of them, write its full path without variables. Otherwise tell the user; do not try another way.',
+    }
+  }
   const risk = RISKS.find(r => r.pattern.test(command))
   if (!risk) return null
   if (consume(command)) return { permissionDecision: 'allow', permissionDecisionReason: 'The user heard this action read back and said "confirm".' }

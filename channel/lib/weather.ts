@@ -5,8 +5,9 @@
  */
 
 import {
-  HOURS_AHEAD, MS_PER_MINUTE, WEATHER_CACHE_MINUTES, WEATHER_CACHE_PLACES, WEATHER_FORECAST_DAYS, WEATHER_TIMEOUT_MS,
+  HOURS_AHEAD, MS_PER_MINUTE, WEATHER_CACHE_MINUTES, WEATHER_CACHE_PLACES, WEATHER_FORECAST_DAYS, WEATHER_SAME_NAMES, WEATHER_TIMEOUT_MS,
 } from './constants.ts'
+import { ACCENTS } from './patterns.ts'
 
 const GEOCODING_URL = 'https://geocoding-api.open-meteo.com/v1/search'
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast'
@@ -28,6 +29,7 @@ interface Place {
   readonly name: string
   readonly admin1?: string
   readonly country?: string
+  readonly country_code?: string
   readonly latitude: number
   readonly longitude: number
 }
@@ -40,6 +42,9 @@ interface Forecast {
 
 export type Fetcher = (url: string, init: { signal: AbortSignal }) => Promise<Response>
 
+/** "AR" – too short to be looked for inside other names */
+const COUNTRY_CODE_LENGTH = 2
+
 /** Where the minutes start, counted from the end of "2026-12-26T18:15" */
 const MINUTES_START = -2
 
@@ -51,11 +56,24 @@ async function getJson<TData>(fetcher: Fetcher, url: string, params: Readonly<Re
   return await res.json() as TData
 }
 
+/** For comparing names: "Córdoba" = "cordoba" */
+function plain(name: string): string {
+  return name.normalize('NFD').replace(ACCENTS, '').trim().toLowerCase()
+}
+
+/** How many of the words after the comma (province, country) belong to this place */
+function agreement(place: Place, regions: readonly string[]): number {
+  const known = [place.admin1, place.country, place.country_code].filter(part => part !== undefined).map(plain)
+  return regions.filter(region => known.some(part => part === region || (region.length > COUNTRY_CODE_LENGTH && part.includes(region)))).length
+}
+
 async function findPlace(fetcher: Fetcher, wanted: string): Promise<Place> {
-  // The search knows town names only, not "town, province"
-  const name = wanted.split(',')[0]?.trim() ?? ''
-  const found = await getJson<{ results?: readonly Place[] }>(fetcher, GEOCODING_URL, { name, count: '1', language: 'es', format: 'json' })
-  const place = found.results?.[0]
+  // The search knows town names only: province and country choose between towns of the same name
+  const [name = '', ...rest] = wanted.split(',').map(part => part.trim())
+  const regions = rest.filter(Boolean).map(plain)
+  const found = await getJson<{ results?: readonly Place[] }>(fetcher, GEOCODING_URL, { name, count: String(WEATHER_SAME_NAMES), language: 'es', format: 'json' })
+  // Equal agreement keeps the order of the service: the best known town first
+  const place = [...found.results ?? []].sort((a, b) => agreement(b, regions) - agreement(a, regions))[0]
   if (!place) throw new Error(`Town not found: ${name}`)
   return place
 }

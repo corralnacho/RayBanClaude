@@ -28,6 +28,19 @@ describe('weather', () => {
     expect(calls[0]).toContain('name=Villa+Ballester&')
   })
 
+  test('province and country choose between towns of the same name', async () => {
+    const town = (admin1: string, country: string, country_code: string) => ({ name: 'Córdoba', admin1, country, country_code, latitude: 1, longitude: 2 })
+    const results = [town('Andalucía', 'España', 'ES'), town('Veracruz', 'México', 'MX'), town('Provincia de Córdoba', 'Argentina', 'AR')]
+    const placeOf = async (wanted: string): Promise<string | undefined> =>
+      (await weatherReport(wanted, async url => Response.json(url.includes('geocoding') ? { results } : FORECAST))).split('\n')[0]
+    expect(await placeOf('Córdoba, Argentina')).toContain('Argentina')
+    expect(await placeOf('Cordoba, cordoba, AR')).toContain('Argentina')
+    expect(await placeOf('Córdoba, México')).toContain('México')
+    // Nothing given, or nothing that fits: the best known one, and the answer names it
+    expect(await placeOf('Córdoba')).toContain('España')
+    expect(await placeOf('Córdoba, Narnia')).toContain('España')
+  })
+
   test('a repeated question does not call the service again', async () => {
     const calls: string[] = []
     await weatherReport('Cached Town', fake(calls))
