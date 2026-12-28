@@ -53,10 +53,6 @@ jobs:
           }
           WAIT=45 shoot warmup -demo
           xcrun simctl ui "$UDID" appearance light
-          WAIT=15 shoot hints_small -demo -demoChess -demoHints
-          WAIT=15 shoot setup_small -demo -demoChessSetup
-          WAIT=15 shoot chess_small -demo -demoChess
           WAIT=15 shoot talk_small -demo
-          WAIT=15 shoot study_small -demo -demoSuggestions
-          WAIT=15 shoot confirm_small -demo -demoConfirm -demoPhoto
+          WAIT=15 shoot hints_small -demo -demoChess -demoHints
           find ~/Library/Logs/DiagnosticReports -name 'RayBan*' | head

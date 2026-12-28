@@ -26,6 +26,6 @@ check("Switch to Spanish mode", .mode("spanish")); check("Exit English mode", .m
 check("En silencio", .silent(true)); check("Modo silencio", .silent(true)); check("Con voz", .silent(false)); check("Silencio", .stop)
 check("Sumá otra foto", .addPhoto); check("Sumá una foto.", .addPhoto); check("Borrá las fotos", .dropPhotos); check("Sumá dos más dos", nil)
 func same(_ said: String, _ expected: Bool) { let got = VisionIntent.isAboutLastImage(said); print(got == expected ? "ok  " : "FAIL", said, "-> same photo", got); if got != expected { failures += 1 } }
-same("Traducilo", true); same("Explicame la parte de abajo", true); same("Leé lo de abajo", true); same("¿Qué dice este cartel?", false); same("Mirá de nuevo", false); same("Sacá otra foto", false)
+same("Traducilo", true); same("Explicame la parte de abajo", true); same("Leé lo de abajo", true); same("¿Qué dice este cartel?", false); same("Leé el cartel de nuevo", false); same("Leé esto otra vez", false); same("Explicame de nuevo", true); same("Explicalo otra vez", true); same("Mirá de nuevo", false); same("Sacá otra foto", false)
 print("confirm", ConfirmWord.matches("Confirmo.", word: "confirm"), ConfirmWord.matches("No confirmo", word: "confirm"))
 if failures > 0 || !ConfirmWord.matches("Confirmo.", word: "confirm") || ConfirmWord.matches("No confirmo", word: "confirm") { print("FAILURES", failures) }

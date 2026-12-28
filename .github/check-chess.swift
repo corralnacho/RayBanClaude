@@ -74,7 +74,8 @@ import Foundation
         hints.hintsOnly = true
         hints.start(as: .white)
         await rest(1)
-        expect(log == ["start w", "move Pensá en el alfil."] && hints.headline == "Pensá en el alfil." && hints.markedSquares.isEmpty && hints.detail.isEmpty, "hint only: \(log)")
+        expect(log == ["start w", "say Pensá en el alfil."] && hints.headline == "Pensá en el alfil." && hints.markedSquares.isEmpty && hints.detail.isEmpty, "hint only: \(log)")
+        hints.repeatMove(); expect(log.last == "say Pensá en el alfil." && log.count == 3, "hint repeated as a sentence: \(log)")
         hints.reveal()
         expect(log.last == "move Alfil, be cinco" && hints.headline == "Alfil b5" && hints.detail == "Desde f1" && hints.markedSquares == [25, 61], "revealed: \(hints.headline) \(hints.markedSquares)")
         hints.stop(withReview: false)
