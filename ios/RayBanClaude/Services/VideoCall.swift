@@ -35,7 +35,7 @@ enum VideoCall {
         guard digits.count == localNumberLength + mobileMark.count else { return digits }
         let lengths = digits.hasPrefix(buenosAires) ? [buenosAires.count] : areaCodeLengths
         guard let length = lengths.first(where: { digits.dropFirst($0).hasPrefix(mobileMark) }) else { return digits }
-        return digits.prefix(length) + digits.dropFirst(length + mobileMark.count)
+        return String(digits.prefix(length) + digits.dropFirst(length + mobileMark.count))
     }
 
     @MainActor
