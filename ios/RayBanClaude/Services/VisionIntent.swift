@@ -46,6 +46,20 @@ enum VisionIntent {
         "que modelo", "es real esto", "esto es real", "se puede comer esto", "qué tipo de", "que tipo de",
     ]
 
+    /// Questions about the photo from just now: no new one is needed, Claude still has it
+    private static let sameImagePhrases = [
+        "esa foto", "la misma foto", "la ultima foto", "la foto anterior", "la foto de recien", "de la foto", "en la foto",
+        "la parte de abajo", "la parte de arriba", "lo de abajo", "lo de arriba", "el de abajo", "el de arriba", "el que sigue", "la que sigue",
+        "traducilo", "traducila", "traducimelo", "explicamelo", "resolvelo", "resumilo", "de nuevo", "otra vez",
+        "that photo", "same photo", "last photo", "the lower part", "the upper part",
+    ]
+    private static let newImagePhrases = ["otra foto", "nueva foto", "foto nueva", "mira de nuevo", "mira otra vez", "ahora", "new photo", "look again"]
+
+    static func isAboutLastImage(_ text: String) -> Bool {
+        let plain = text.lowercased().folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US"))
+        return !newImagePhrases.contains { plain.contains($0) } && sameImagePhrases.contains { plain.contains($0) }
+    }
+
     static func needsImage(_ text: String) -> Bool {
         let lowered = text.lowercased()
         let words = lowered.components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }

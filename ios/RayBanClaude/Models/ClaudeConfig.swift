@@ -40,6 +40,15 @@ struct ClaudeConfig: Codable, Equatable {
     /// Automatic chess: look at the board only when the user presses the button
     var chessOnPress: Bool = false
 
+    /// Automatic chess: only a nudge instead of the move
+    var chessHints: Bool = false
+    /// Light, dark or like the iPhone
+    var appearance: Appearance = .system
+    /// Answers appear only on the screen, nothing is spoken
+    var isSilent: Bool = false
+    /// Soft tone while Claude takes longer to answer
+    var thinkingSound: Bool = true
+
     static let normalVoiceRate = 0.5
     static let voiceRates = 0.36...0.62
     /// Settings saved before this version still carry the old, slower speech pause
@@ -70,6 +79,7 @@ struct ClaudeConfig: Codable, Equatable {
         case memoryEnabled, listenWhenLocked, keepScreenOn
         case glassesGestures
         case followUpSeconds, voiceIdentifier, voiceRate, settingsVersion, videoCallNumber, chessOnSpeaker, chessOnPress
+        case chessHints, appearance, isSilent, thinkingSound
     }
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
@@ -154,6 +164,10 @@ extension ClaudeConfig {
         videoCallNumber = try c.decodeIfPresent(String.self, forKey: .videoCallNumber) ?? defaults.videoCallNumber
         chessOnSpeaker = try c.decodeIfPresent(Bool.self, forKey: .chessOnSpeaker) ?? defaults.chessOnSpeaker
         chessOnPress = try c.decodeIfPresent(Bool.self, forKey: .chessOnPress) ?? defaults.chessOnPress
+        chessHints = try c.decodeIfPresent(Bool.self, forKey: .chessHints) ?? defaults.chessHints
+        appearance = (try? c.decodeIfPresent(Appearance.self, forKey: .appearance)) ?? defaults.appearance
+        isSilent = try c.decodeIfPresent(Bool.self, forKey: .isSilent) ?? defaults.isSilent
+        thinkingSound = try c.decodeIfPresent(Bool.self, forKey: .thinkingSound) ?? defaults.thinkingSound
         let version = try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 1
         if version < Self.currentVersion, speechPauseThreshold == Self.oldSpeechPause {
             speechPauseThreshold = defaults.speechPauseThreshold
@@ -182,5 +196,9 @@ extension ClaudeConfig {
         try c.encode(videoCallNumber, forKey: .videoCallNumber)
         try c.encode(chessOnSpeaker, forKey: .chessOnSpeaker)
         try c.encode(chessOnPress, forKey: .chessOnPress)
+        try c.encode(chessHints, forKey: .chessHints)
+        try c.encode(appearance, forKey: .appearance)
+        try c.encode(isSilent, forKey: .isSilent)
+        try c.encode(thinkingSound, forKey: .thinkingSound)
     }
 }

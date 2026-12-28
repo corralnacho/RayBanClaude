@@ -97,6 +97,13 @@ enum VoiceCommand: Equatable {
     case repeatAnswer
     case slower
     case faster
+    /// "Modo estudio" – which mode that is, the app has to find out
+    case mode(String)
+    /// Answers only on the screen, or aloud again
+    case silent(Bool)
+    /// Take one more photo for the next question, or forget the ones taken
+    case addPhoto
+    case dropPhotos
 
     /// Phrases without accents – `plain` removes them before comparing
     private static let exactPhrases: [(phrases: Set<String>, command: VoiceCommand)] = [
@@ -104,6 +111,12 @@ enum VoiceCommand: Equatable {
           "para", "para ya", "callate", "silencio", "basta", "cancela", "cancelar", "frena"], .stop),
         (["repeti", "repite", "repetilo", "repetime", "repetimelo", "repetir", "otra vez", "de nuevo", "que dijiste",
           "que", "como", "no te escuche", "repeat", "repeat that", "say that again"], .repeatAnswer),
+        (["en silencio", "modo silencio", "modo silencioso", "sin voz", "solo texto", "modo texto", "no hables", "silent mode", "text only"], .silent(true)),
+        (["con voz", "modo voz", "volve a hablar", "hablame de nuevo", "habla de nuevo", "activa la voz", "prende la voz", "sali del silencio",
+          "apaga el modo silencio", "desactiva el modo silencio", "voice on", "speak again"], .silent(false)),
+        (["suma una foto", "suma otra foto", "suma esta foto", "agrega una foto", "agrega otra foto", "agrega esta foto", "otra foto", "una foto mas",
+          "add a photo", "add another photo", "another photo"], .addPhoto),
+        (["borra las fotos", "borra la foto", "olvida las fotos", "descarta las fotos", "saca las fotos", "forget the photos", "delete the photos"], .dropPhotos),
         (["mas despacio", "mas lento", "habla mas despacio", "habla mas lento", "slower"], .slower),
         (["mas rapido", "habla mas rapido", "faster"], .faster),
         (["modo en vivo", "en vivo", "activa el modo en vivo", "activa en vivo", "empeza en vivo", "prende el modo en vivo",
@@ -124,12 +137,26 @@ enum VoiceCommand: Equatable {
     /// "stop watching" may be followed by this many more words ("now", "please")
     private static let stopTrailingWords = 2
 
+    private static let modeLead: Set<String> = ["cambia", "cambiar", "cambiame", "pasa", "pasar", "pasame", "pone", "poneme", "activa", "activar", "usa",
+                                                "anda", "volve", "prende", "entra", "a", "al", "el", "en", "switch", "change", "go", "back", "to", "the", "exit", "leave"]
+    private static let maxModeWords = 3
+
+    /// "modo estudio", "pasá al modo inglés", "study mode"; "exit English mode" goes back to the general one
+    private static func modeName(in said: [String]) -> String? {
+        let isEnglish = said.last == "mode"
+        guard let marker = isEnglish ? said.indices.last : said.firstIndex(of: "modo") else { return nil }
+        let lead = said[..<marker].prefix { modeLead.contains($0) }
+        let name = isEnglish ? said[lead.endIndex..<marker] : said[(marker + 1)...]
+        guard isEnglish || lead.endIndex == marker, !name.isEmpty, name.count <= maxModeWords else { return nil }
+        return lead.contains("exit") || lead.contains("leave") ? "general" : name.joined(separator: " ")
+    }
+
     static func words(in text: String) -> [String] {
         text.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
     }
 
     /// "repetí" and "repeti", "más" and "mas" count as the same word
-    private static func plain(_ word: String) -> String {
+    static func plain(_ word: String) -> String {
         word.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US"))
     }
 
@@ -138,6 +165,7 @@ enum VoiceCommand: Equatable {
         let said = original.map(plain)
         let sentence = said.joined(separator: " ")
         if let match = exactPhrases.first(where: { $0.phrases.contains(sentence) }) { return match.command }
+        if let name = modeName(in: said) { return .mode(name) }
         if let prefix = stopPrefixes.first(where: { said.starts(with: $0) }),
            said.count <= prefix.count + stopTrailingWords {
             return .stopWatching

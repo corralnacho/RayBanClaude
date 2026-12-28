@@ -1,18 +1,27 @@
 import SwiftUI
-import AVFoundation
 
+/// Main screen: one big button to talk, and the last answer in type large enough to read at a glance.
 struct ContentView: View {
     @ObservedObject var viewModel: SessionViewModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
-    @State private var textInput = ""
-    @State private var hasRequestedPermissions = false
-    @State private var showQuickActions = false
+    @State private var showHistory = false
     @State private var showChess = false
     @State private var asksForNumber = false
+    @State private var showsKeyboard = false
+    @State private var textInput = ""
+    @State private var hasRequestedPermissions = false
+    /// After a change of mode its suggestions are shown instead of the last answer, until something new is said
+    @State private var suggestsSince: Int?
+    @FocusState private var isTyping: Bool
 
     var body: some View {
-        layeredContent
+        mainColumn
+            .background(Color.hudBackground.ignoresSafeArea())
+            .animation(.easeInOut(duration: 0.2), value: viewModel.state)
+            .animation(.easeInOut(duration: 0.2), value: viewModel.errorMessage)
+            .animation(.easeInOut(duration: 0.2), value: viewModel.pendingPermission)
+            .animation(.easeInOut(duration: 0.2), value: showsKeyboard)
             .sheet(item: messageDraftBinding) { draft in
                 MessageComposeView(draft: draft) { viewModel.phoneActions.messageDraft = nil }
                     .ignoresSafeArea()
@@ -20,6 +29,7 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(viewModel: viewModel, rayBanManager: viewModel.rayBanManager, modeManager: viewModel.modeManager)
             }
+            .sheet(isPresented: $showHistory) { HistoryView(viewModel: viewModel) }
             .fullScreenCover(isPresented: $showChess, onDismiss: updateIdleTimer) {
                 ChessView(viewModel: viewModel, chess: viewModel.chess)
             }
@@ -36,140 +46,423 @@ struct ContentView: View {
             } message: {
                 Text(pairingMessage)
             }
-            .onChange(of: viewModel.modeManager.activeMode.id) { _, _ in showQuickActionsTemporarily() }
+            .onChange(of: viewModel.modeManager.activeMode.id) { _, _ in suggestsSince = viewModel.transcript.count }
             .onChange(of: viewModel.notice) { _, notice in hideNoticeLater(notice) }
+            .onChange(of: viewModel.config.keepScreenOn) { _, _ in updateIdleTimer() }
+            .onChange(of: viewModel.config.wakeWordEnabled) { _, _ in updateIdleTimer() }
+            .onChange(of: viewModel.chess.isRunning) { _, _ in updateIdleTimer() }
+            .onChange(of: scenePhase) { _, phase in viewModel.scenePhaseChanged(phase) }
             .onAppear {
+                viewModel.config.appearance.apply()
                 // Default: the iPhone may lock – the app keeps listening through the glasses (pocket mode)
                 updateIdleTimer()
                 if DemoMode.showSettings { showSettings = true }
-                if DemoMode.showChess { showChess = true }
+                if DemoMode.showHistory { showHistory = true }
+                if DemoMode.showChess || DemoMode.showChessSetup { showChess = true }
             }
-            .onChange(of: viewModel.config.keepScreenOn) { _, _ in updateIdleTimer() }
-            .onChange(of: viewModel.config.wakeWordEnabled) { _, _ in updateIdleTimer() }
-            .onChange(of: scenePhase) { _, phase in viewModel.scenePhaseChanged(phase) }
             .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
             .task { await requestPermissionsAndConnect() }
     }
 
     // MARK: - Layout
 
-    private var layeredContent: some View {
-        ZStack {
-            cameraLayer.ignoresSafeArea()
-            gradients
-            mainColumn
-        }
-        .animation(.easeInOut(duration: 0.25), value: viewModel.transcript.count)
-        .animation(.easeInOut(duration: 0.2), value: viewModel.state)
-        .animation(.easeInOut(duration: 0.2), value: viewModel.errorMessage)
-        .animation(.easeInOut(duration: 0.2), value: viewModel.pendingPermission)
-    }
-
-    private var gradients: some View {
-        ZStack {
-            VStack {
-                Spacer()
-                LinearGradient(colors: [.clear, Color.hudBackground.opacity(0.65), Color.hudBackground.opacity(0.9)],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: 460)
-            }
-            VStack {
-                LinearGradient(colors: [Color.hudBackground.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 140)
-                Spacer()
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
-
     private var mainColumn: some View {
         VStack(spacing: 0) {
-            headerSection
-            Spacer()
-            cardsSection
-            HStack(spacing: 8) {
-                liveButton
-                videoCallButton
-                textInputBar
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-            bottomControls.padding(.vertical, 8)
-        }
-    }
-
-    private var headerSection: some View {
-        VStack(spacing: 0) {
-            topBar.padding(.horizontal, 16).padding(.top, 4)
-            modeSelector.padding(.top, 6)
+            topBar.padding(.horizontal, 24).padding(.top, 8)
+            statusChips
             if !viewModel.phoneActions.timers.isEmpty {
                 TimersBar(timers: viewModel.phoneActions.timers) { viewModel.phoneActions.cancel($0) }
-                    .padding(.top, 6)
+                    .padding(.top, 8)
             }
-            if viewModel.modeManager.activeMode.id == VisionMode.chess.id || viewModel.chess.isRunning {
-                chessButton.padding(.horizontal, 16).padding(.top, 8)
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            prompts.padding(.horizontal, 20)
+            if showsKeyboard { textInputBar.padding(.horizontal, 20).padding(.top, 10) }
+            if !isTyping { controls.padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 10) }
+        }
+    }
+
+    // MARK: - Top bar
+
+    private var topBar: some View {
+        HStack(spacing: 6) {
+            Menu {
+                Picker("Modo", selection: modeBinding) {
+                    ForEach(viewModel.modeManager.visibleModes) { mode in
+                        Label(mode.name, systemImage: mode.icon).tag(mode.id)
+                    }
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Text(viewModel.modeManager.activeMode.name).font(.system(size: 22, weight: .semibold)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.hudMuted)
+                }
+                .foregroundStyle(Color.hudInk)
+                .frame(minHeight: HUDMetrics.touch)
+                .contentShape(Rectangle())
             }
-            if viewModel.activeFrameSource == .rayBan {
-                PhotoCloseButton(rayBanManager: viewModel.rayBanManager).padding(.horizontal, 16).padding(.top, 8)
+            .accessibilityLabel("Modo \(viewModel.modeManager.activeMode.name). Tocá para cambiarlo")
+            Spacer(minLength: 8)
+            GlassesBadge(rayBanManager: viewModel.rayBanManager, source: viewModel.activeFrameSource, status: viewModel.frameSourceStatus)
+            Button {
+                haptic(.light)
+                showSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(Color.hudMuted)
+                    .frame(width: HUDMetrics.touch, height: HUDMetrics.touch)
             }
-            if showQuickActions {
-                quickActionBar.padding(.top, 6).transition(.opacity)
+            .padding(.trailing, -12)
+            .accessibilityLabel("Ajustes")
+        }
+    }
+
+    private var modeBinding: Binding<String> {
+        Binding(
+            get: { viewModel.modeManager.activeMode.id },
+            set: { id in
+                guard let mode = viewModel.modeManager.visibleModes.first(where: { $0.id == id }) else { return }
+                haptic(.light)
+                viewModel.modeManager.setActiveMode(mode)
             }
-            if !viewModel.canTalk && !viewModel.config.isConfigured {
-                pairingHint.padding(.horizontal, 16).padding(.top, 12)
+        )
+    }
+
+    /// Only what is out of the ordinary: each one can be ended with a tap
+    @ViewBuilder
+    private var statusChips: some View {
+        let photos = viewModel.collectedPhotos.count
+        if !viewModel.canTalk || viewModel.isReconnecting || viewModel.isLive || viewModel.isWatching || viewModel.config.isSilent || photos > 0 || viewModel.chess.isRunning {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if viewModel.isReconnecting {
+                        chip("Reconectando…", icon: "arrow.triangle.2.circlepath", color: .hudWarn) {}
+                    } else if !viewModel.canTalk {
+                        chip("Sin conexión con la PC", icon: "wifi.slash", color: .hudBad) { Task { await viewModel.connect() } }
+                    }
+                    if viewModel.chess.isRunning { chip("Partida en curso", icon: "checkerboard.rectangle") { showChess = true } }
+                    if viewModel.isLive { chip("En vivo", icon: "video.fill", ends: true) { viewModel.toggleLive() } }
+                    if viewModel.isWatching { chip("Vigilando", icon: "eye.fill", ends: true) { Task { await viewModel.requestWatchingStop() } } }
+                    if photos > 0 { chip(photos == 1 ? "1 foto lista" : "\(photos) fotos listas", icon: "photo.on.rectangle", ends: true) { viewModel.dropPhotos() } }
+                    if viewModel.config.isSilent { chip("En silencio", icon: "speaker.slash.fill", ends: true) { viewModel.setSilent(false) } }
+                }
+                .padding(.horizontal, 24)
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    private func chip(_ text: String, icon: String, color: Color = .hudInk, ends: Bool = false, action: @escaping () -> Void) -> some View {
+        Button {
+            haptic(.light)
+            action()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold))
+                Text(text)
+                if ends { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.hudMuted) }
+            }
+        }
+        .buttonStyle(ChipStyle(color: color))
+        .accessibilityHint(ends ? "Tocá para terminar" : "")
+    }
+
+    // MARK: - What was said
+
+    private var lastQuestion: TranscriptMessage? { viewModel.transcript.last { $0.role == .user } }
+    private var lastAnswer: TranscriptMessage? {
+        // An answer to an older question would be misleading under the new one
+        guard let index = viewModel.transcript.lastIndex(where: { $0.role == .assistant }) else { return nil }
+        let asked = viewModel.transcript.lastIndex { $0.role == .user } ?? -1
+        return index > asked ? viewModel.transcript[index] : nil
+    }
+
+    private var showsSuggestions: Bool {
+        lastQuestion == nil && lastAnswer == nil || suggestsSince.map { viewModel.transcript.count <= $0 } ?? false
+    }
+
+    private var content: some View {
+        GeometryReader { space in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    if viewModel.activeFrameSource == .iPhone, !DemoMode.isActive {
+                        CameraPreviewView(session: viewModel.cameraManager.captureSession)
+                            .frame(height: 200)
+                            .clipShape(RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous))
+                    } else {
+                        GlassesPhoto(rayBanManager: viewModel.rayBanManager)
+                    }
+                    if viewModel.state == .listening {
+                        listeningText
+                    } else if showsSuggestions {
+                        welcome
+                    } else {
+                        conversation
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, minHeight: space.size.height, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var listeningText: some View {
+        Text(viewModel.currentTranscription.isEmpty ? "Te escucho…" : viewModel.currentTranscription)
+            .font(.system(size: 30, weight: .semibold))
+            .foregroundStyle(viewModel.currentTranscription.isEmpty ? Color.hudMuted : Color.hudInk)
+    }
+
+    private var conversation: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let question = lastQuestion {
+                Text(question.text).font(.system(size: 18)).foregroundStyle(Color.hudMuted).lineLimit(4)
+            }
+            if let answer = lastAnswer {
+                Text(answer.text)
+                    .font(.system(size: Self.answerSize(answer.text), weight: .semibold))
+                    .foregroundStyle(Color.hudInk)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                ForEach(answer.attachments) { AttachmentView(attachment: $0, request: viewModel.bridge.fileRequest($0.path)) }
+                answerActions.padding(.top, 6)
+            } else if viewModel.isProcessing {
+                Text("Pensando…").font(.system(size: 30, weight: .semibold)).foregroundStyle(Color.hudMuted)
+            } else {
+                Button("Historial") { showHistory = true }.buttonStyle(ChipStyle())
             }
         }
     }
 
-    private var cardsSection: some View {
-        VStack(spacing: 0) {
-            if !viewModel.transcript.isEmpty {
-                TranscriptView(messages: viewModel.transcript, fileRequest: viewModel.bridge.fileRequest)
-                    .frame(maxHeight: 300)
-                    .padding(.horizontal, 12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            if !viewModel.currentTranscription.isEmpty {
-                liveTranscriptionBanner.padding(.horizontal, 16).padding(.top, 8)
-            }
-            promptCards
-            bannerStack
+    /// Short answers in large type, long ones so that they need less scrolling
+    private static func answerSize(_ text: String) -> CGFloat {
+        switch text.count {
+        case ..<130: return 31
+        case ..<280: return 25
+        default: return 20
         }
     }
 
-    /// Follow-up questions: call/message/navigation and tool approvals
-    private var promptCards: some View {
-        VStack(spacing: 0) {
+    private var answerActions: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                if !viewModel.config.isSilent { Button("Repetir") { viewModel.repeatAnswer() }.buttonStyle(ChipStyle()) }
+                Button("Guardar apunte") { Task { await viewModel.sendText("Guardá tu última respuesta como apunte.") } }.buttonStyle(ChipStyle())
+                Button("Historial") { showHistory = true }.buttonStyle(ChipStyle())
+            }
+        }
+        .scrollClipDisabled()
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if viewModel.config.isConfigured || DemoMode.isActive {
+                Text(viewModel.modeManager.activeMode.id == VisionMode.general.id ? "¿Qué necesitás?" : "Modo \(viewModel.modeManager.activeMode.name)")
+                    .font(.system(size: 31, weight: .semibold))
+                    .foregroundStyle(Color.hudInk)
+                if viewModel.modeManager.activeMode.id == VisionMode.chess.id {
+                    Button { showChess = true } label: { Label("Ajedrez automático", systemImage: "checkerboard.rectangle").frame(maxWidth: .infinity) }
+                        .buttonStyle(HUDButtonStyle(filled: true))
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(viewModel.modeManager.activeMode.quickActions, id: \.self) { action in
+                        Button(action) {
+                            haptic(.light)
+                            Task { await viewModel.sendText(action) }
+                        }
+                        .buttonStyle(ChipStyle())
+                    }
+                }
+            } else {
+                Text("Vinculá tu PC").font(.system(size: 31, weight: .semibold)).foregroundStyle(Color.hudInk)
+                Text("Abrí start-glasses.cmd en la PC y escaneá el código QR con la cámara del iPhone.")
+                    .font(.system(size: 19)).foregroundStyle(Color.hudMuted)
+            }
+        }
+    }
+
+    // MARK: - Questions and notices
+
+    private var prompts: some View {
+        VStack(spacing: 8) {
             if let confirmation = viewModel.phoneActions.confirmation {
                 ActionConfirmationCard(confirmation: confirmation,
                                        onSelect: { viewModel.confirmAction($0) },
                                        onCancel: { viewModel.dismissAction() })
-                    .padding(.horizontal, 16).padding(.top, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if let request = viewModel.pendingPermission {
-                PermissionCard(request: request) { allow in
-                    Task { await viewModel.answerPermission(request, allow: allow) }
-                }
-                .padding(.horizontal, 16).padding(.top, 8)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                PermissionCard(request: request) { allow in Task { await viewModel.answerPermission(request, allow: allow) } }
             }
+            if let code = viewModel.codeToast { codeBanner(code) }
+            if let notice = viewModel.notice {
+                Text(notice)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Color.hudInk)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(Color.hudSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
+            if let error = viewModel.errorMessage { errorBanner(error) }
+        }
+        .padding(.top, 8)
+    }
+
+    private func codeBanner(_ code: DetectedCode) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(code.typeLabel).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.hudMuted)
+                Text(code.value).font(.system(size: 16, weight: .medium)).foregroundStyle(Color.hudInk).lineLimit(2)
+            }
+            Spacer()
+            roundButton("doc.on.doc", label: "Copiar código") { viewModel.copyCodeToClipboard(code) }
+            roundButton("arrow.up", label: "Mandarle el código a Claude") { viewModel.sendCodeToChat(code) }
+        }
+        .padding(14)
+        .hudPanel()
+    }
+
+    private func errorBanner(_ error: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.hudBad)
+            Text(error).font(.system(size: 15)).foregroundStyle(Color.hudInk).lineLimit(4)
+            Spacer(minLength: 4)
+            roundButton("xmark", label: "Cerrar mensaje") { viewModel.errorMessage = nil }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .hudPanel(tint: .hudBad)
+    }
+
+    private func roundButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.hudInk)
+                .frame(width: HUDMetrics.touch, height: HUDMetrics.touch)
+                .background(Color.hudSurface, in: Circle())
+        }
+        .accessibilityLabel(label)
+    }
+
+    // MARK: - Controls
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            HStack {
+                moreMenu
+                Spacer()
+                TalkButton(viewModel: viewModel)
+                Spacer()
+                sideButton(showsKeyboard ? "keyboard.chevron.compact.down" : "keyboard", label: "Escribir") {
+                    showsKeyboard.toggle()
+                    isTyping = showsKeyboard
+                }
+            }
+            Text(stateLabel)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Color.hudInk)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
     }
 
-    private var bannerStack: some View {
-        VStack(spacing: 0) {
-            if let code = viewModel.codeToast {
-                codeToastBanner(code).padding(.horizontal, 16).padding(.top, 6)
-            }
-            if let notice = viewModel.notice {
-                noticeBanner(notice).padding(.horizontal, 16).padding(.top, 6)
-            }
-            if let error = viewModel.errorMessage {
-                errorBanner(error).padding(.horizontal, 16).padding(.top, 6)
-            }
+    private var stateLabel: String {
+        switch viewModel.state {
+        case .disconnected: return "Tocá para conectar"
+        case .idle: return "Tocá o mantené para hablar"
+        case .standby: return "Decí “Hey Claude” o mantené apretado"
+        case .listening: return viewModel.isHolding ? "Soltá para mandar" : "Escuchando"
+        case .thinking: return "Pensando"
+        case .speaking: return "Hablando. Tocá para frenar"
         }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Section {
+                Button { Task { await viewModel.collectPhoto() } } label: { Label("Sumar una foto", systemImage: "camera") }
+                    .disabled(viewModel.collectedPhotos.count >= SessionViewModel.maxPhotos)
+                Button { viewModel.toggleLive() } label: { Label(viewModel.isLive ? "Apagar modo en vivo" : "Modo en vivo", systemImage: "video") }
+                Button { asksForNumber = true } label: { Label("Videollamada", systemImage: "phone") }
+                Button { showChess = true } label: { Label("Ajedrez automático", systemImage: "checkerboard.rectangle") }
+            }
+            Section {
+                Button { viewModel.setSilent(!viewModel.config.isSilent) } label: {
+                    Label(viewModel.config.isSilent ? "Volver a hablar" : "Contestar en silencio", systemImage: viewModel.config.isSilent ? "speaker.wave.2" : "speaker.slash")
+                }
+                Picker("Cámara", selection: $viewModel.activeFrameSource) {
+                    ForEach(FrameSourceType.allCases) { Label($0.rawValue, systemImage: $0.icon).tag($0) }
+                }
+                .pickerStyle(.menu)
+            }
+            Section {
+                Button { showHistory = true } label: { Label("Historial", systemImage: "clock.arrow.circlepath") }
+                Button { viewModel.resetConversation() } label: { Label("Empezar de nuevo", systemImage: "arrow.counterclockwise") }
+            }
+        } label: {
+            sideIcon("plus")
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Más opciones")
+    }
+
+    private func sideButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            haptic(.light)
+            action()
+        } label: { sideIcon(icon) }
+        .accessibilityLabel(label)
+    }
+
+    private func sideIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 21, weight: .medium))
+            .foregroundStyle(Color.hudInk)
+            .frame(width: 58, height: 58)
+            .background(Color.hudSurface, in: Circle())
+    }
+
+    private var textInputBar: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Mensaje", text: $textInput, prompt: Text("Escribile a Claude").foregroundStyle(Color.hudMuted), axis: .vertical)
+                .lineLimit(1...4)
+                .font(.system(size: 18))
+                .foregroundStyle(Color.hudInk)
+                .tint(.hudAccent)
+                .focused($isTyping)
+                .padding(.leading, 18)
+                .padding(.vertical, 12)
+            Button {
+                if textInput.isEmpty { closeKeyboard() } else { sendTextInput() }
+            } label: {
+                Image(systemName: textInput.isEmpty ? "xmark" : "arrow.up")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(textInput.isEmpty ? Color.hudMuted : Color.hudBackground)
+                    .frame(width: 38, height: 38)
+                    .background(textInput.isEmpty ? Color.clear : Color.hudAccent, in: Circle())
+                    .padding(4)
+            }
+            .accessibilityLabel(textInput.isEmpty ? "Cerrar el teclado" : "Enviar")
+        }
+        .background(Color.hudSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.bottom, isTyping ? 10 : 0)
+    }
+
+    private func closeKeyboard() {
+        isTyping = false
+        showsKeyboard = false
+    }
+
+    private func sendTextInput() {
+        let text = textInput
+        textInput = ""
+        closeKeyboard()
+        haptic(.light)
+        Task { await viewModel.sendText(text) }
     }
 
     // MARK: - Bindings and flows
@@ -212,854 +505,178 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Camera
-
-    @ViewBuilder
-    private var cameraLayer: some View {
-        if DemoMode.isActive && !DemoMode.showPhoto {
-            DemoSceneView()
-        } else if viewModel.activeFrameSource == .iPhone {
-            CameraPreviewView(session: viewModel.cameraManager.captureSession)
-        } else {
-            RayBanLayer(
-                rayBanManager: viewModel.rayBanManager,
-                status: viewModel.frameSourceStatus,
-                isConnected: viewModel.canTalk
-            )
-        }
-    }
-
-    // MARK: - Modes
-
-    private var modeSelector: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(viewModel.modeManager.visibleModes) { mode in
-                        modePill(mode).id(mode.id)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-            .onChange(of: viewModel.modeManager.activeMode.id) { _, newId in
-                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(newId, anchor: .center) }
-            }
-            .onAppear { proxy.scrollTo(viewModel.modeManager.activeMode.id, anchor: .center) }
-        }
-    }
-
-    private func modePill(_ mode: VisionMode) -> some View {
-        let isActive = viewModel.modeManager.activeMode.id == mode.id
-        return Button {
-            haptic(.light)
-            viewModel.modeManager.setActiveMode(mode)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: mode.icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isActive ? Color.hudInk : mode.swiftColor)
-                Text(mode.name)
-                    .font(.hudMono(11, weight: .semibold))
-                    .textCase(.uppercase)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            .foregroundStyle(isActive ? Color.hudInk : Color.hudMuted)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(isActive ? mode.swiftColor.opacity(0.3) : Color.hudPanel,
-                        in: RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous)
-                .strokeBorder(isActive ? mode.swiftColor : Color.hudLine, lineWidth: HUDMetrics.hairline))
-            .shadow(color: isActive ? mode.swiftColor.opacity(0.6) : .clear, radius: 8)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Modo \(mode.name)\(isActive ? ", activo" : "")")
-    }
-
-    private var quickActionBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(viewModel.modeManager.activeMode.quickActions, id: \.self) { action in
-                    Button {
-                        haptic(.light)
-                        Task { await viewModel.sendText(action) }
-                    } label: {
-                        let color = viewModel.modeManager.activeMode.swiftColor
-                        Text(action)
-                            .font(.hudMono(11, weight: .medium))
-                            .foregroundStyle(Color.hudInk)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .hudPanel(border: color.opacity(0.6), tint: color)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-    }
-
-    private func showQuickActionsTemporarily() {
-        withAnimation { showQuickActions = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-            withAnimation(.easeOut(duration: 0.5)) { showQuickActions = false }
-        }
-    }
-
-    // MARK: - Status bar
-
-    private var topBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(routeColor)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: routeColor, radius: 4)
-                Image(systemName: routeIcon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.hudCyan)
-                Text(routeLabel)
-                    .font(.hudMono(11, weight: .semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                    .lineLimit(1)
-                    .fixedSize()
-                Image(systemName: viewModel.activeFrameSource.icon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(frameSourceColor)
-                if viewModel.activeFrameSource == .rayBan {
-                    BatteryBadge(rayBanManager: viewModel.rayBanManager)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .hudPanel(border: .hudLineStrong)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(routeAccessibility)
-
-            HStack(spacing: 6) {
-                stateIcon
-                    .font(.system(size: 11, weight: .medium))
-                    .hudGlow(stateColor, radius: 4)
-                Text(viewModel.state.rawValue)
-                    .font(.hudMono(11, weight: .semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            .foregroundStyle(stateColor)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .hudPanel(border: stateColor.opacity(0.5))
-
-            Spacer(minLength: 0)
-
-            Button {
-                haptic(.light)
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Color.hudCyan)
-                    .hudGlow(radius: 4)
-                    .frame(width: 36, height: 36)
-                    .hudPanel(border: .hudLineStrong)
-            }
-            .accessibilityLabel("Ajustes")
-        }
-        .foregroundStyle(Color.hudInk)
-    }
-
-    private var pairingHint: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "qrcode.viewfinder")
-                .font(.system(size: 26))
-                .foregroundStyle(Color.hudCyan)
-                .hudGlow()
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Vinculá tu PC")
-                    .font(.hudDisplay(14))
-                    .textCase(.uppercase)
-                    .foregroundStyle(Color.hudInk)
-                Text("Abrí start-glasses.cmd en la PC y escaneá el código QR con la cámara del iPhone.")
-                    .font(.caption)
-                    .foregroundStyle(Color.hudMuted)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .hudPanel(border: .hudLineStrong, glow: .hudGlow, accent: .hudCyan)
-    }
-
-    // MARK: - Banner
-
-    private var liveTranscriptionBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "waveform")
-                .foregroundStyle(Color.hudCyan)
-                .hudGlow(radius: 4)
-                .symbolEffect(.variableColor.iterative, isActive: true)
-            Text(viewModel.currentTranscription)
-                .font(.subheadline)
-                .foregroundStyle(Color.hudInk)
-                .lineLimit(2)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .hudPanel(border: .hudLineStrong, accent: .hudCyan)
-    }
-
-    private func codeToastBanner(_ code: DetectedCode) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "qrcode").foregroundStyle(Color.hudOK).hudGlow(.hudOK, radius: 4)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(code.typeLabel)
-                    .font(.hudMono(10, weight: .bold))
-                    .tracking(1)
-                    .foregroundStyle(Color.hudOK.opacity(0.85))
-                Text(code.value).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.hudInk).lineLimit(2)
-            }
-            Spacer()
-            Button { viewModel.copyCodeToClipboard(code) } label: {
-                Image(systemName: "doc.on.doc")
-                    .foregroundStyle(Color.hudOK)
-                    .frame(width: 30, height: 30)
-                    .hudPanel(border: Color.hudOK.opacity(0.5))
-            }
-            .accessibilityLabel("Copiar código")
-            Button { viewModel.sendCodeToChat(code) } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color.hudBackground)
-                    .frame(width: 30, height: 30)
-                    .background(Color.hudOK, in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
-                    .hudGlow(.hudOK)
-            }
-            .accessibilityLabel("Mandarle el código a Claude")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .hudPanel(border: Color.hudOK.opacity(0.5), accent: .hudOK)
-    }
-
-    private func noticeBanner(_ text: String) -> some View {
-        Text(text)
-            .font(.hudMono(11, weight: .medium))
-            .foregroundStyle(Color.hudInk)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .hudPanel(border: .hudLineStrong)
-    }
-
-    private func errorBanner(_ error: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color.hudBad)
-                .hudGlow(.hudBad, radius: 4)
-            Text(error).font(.caption).foregroundStyle(Color.hudInk).lineLimit(3)
-            Spacer()
-            Button { viewModel.errorMessage = nil } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color.hudBad)
-                    .frame(width: 22, height: 22)
-                    .hudPanel(border: Color.hudBad.opacity(0.6))
-            }
-            .accessibilityLabel("Cerrar mensaje")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .hudPanel(border: .hudBad, glow: Color.hudBad.opacity(0.35), accent: .hudBad, tint: .hudBad)
-    }
-
-    // MARK: - Input
-
-    private var chessButton: some View {
-        Button {
-            haptic(.medium)
-            showChess = true
-        } label: {
-            Label(viewModel.chess.isRunning ? "Siguiendo la partida" : "Ajedrez automático", systemImage: "checkerboard.rectangle")
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(HUDButtonStyle(color: .hudOK, filled: viewModel.chess.isRunning))
-    }
-
-    private var videoCallButton: some View {
-        Button {
-            haptic(.medium)
-            asksForNumber = true
-        } label: {
-            Image(systemName: "phone.badge.waveform.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.hudMuted)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 12)
-                .hudPanel(border: .hudLineStrong)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Videollamada por WhatsApp")
-    }
-
-    /// Live mode on/off: every question goes out with a fresh photo
-    private var liveButton: some View {
-        let color = viewModel.isLive ? Color.hudBad : Color.hudMuted
-        return Button {
-            haptic(.medium)
-            viewModel.toggleLive()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: viewModel.isLive ? "video.fill" : "video").font(.system(size: 13, weight: .semibold))
-                Text("En vivo").font(.hudMono(10, weight: .semibold)).textCase(.uppercase).fixedSize()
-            }
-            .foregroundStyle(color)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 12)
-            .hudPanel(border: viewModel.isLive ? .hudBad : .hudLineStrong)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(viewModel.isLive ? "Apagar el modo en vivo" : "Prender el modo en vivo")
-    }
-
-    private var textInputBar: some View {
-        HStack(spacing: 8) {
-            Text("›")
-                .font(.hudMono(17, weight: .bold))
-                .foregroundStyle(Color.hudCyan)
-                .hudGlow(radius: 4)
-                .accessibilityHidden(true)
-            TextField("Mensaje", text: $textInput,
-                      prompt: Text("Mensaje…").foregroundStyle(Color.hudMuted), axis: .vertical)
-                .lineLimit(1...4)
-                .textFieldStyle(.plain)
-                .foregroundStyle(Color.hudInk)
-                .tint(.hudCyan)
-                .onSubmit(sendTextInput)
-            if !textInput.isEmpty {
-                Button(action: sendTextInput) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(Color.hudBackground)
-                        .frame(width: 30, height: 30)
-                        .background(Color.hudCyan, in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
-                        .hudGlow()
-                }
-                .accessibilityLabel("Enviar")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .hudPanel(border: .hudLineStrong)
-    }
-
-    private func sendTextInput() {
-        let text = textInput
-        textInput = ""
-        haptic(.light)
-        Task { await viewModel.sendText(text) }
-    }
-
-    private var bottomControls: some View {
-        HStack(spacing: 0) {
-            Button {
-                haptic(.medium)
-                viewModel.resetConversation()
-            } label: {
-                VStack(spacing: 4) {
-                    Image(systemName: "arrow.counterclockwise").font(.system(size: 18, weight: .medium))
-                    Text("Nuevo").font(.hudMono(10, weight: .semibold)).textCase(.uppercase).tracking(1)
-                }
-                .foregroundStyle(Color.hudMuted)
-                .frame(maxWidth: .infinity)
-            }
-            .accessibilityLabel("Empezar de nuevo")
-
-            micButton
-
-            Button {
-                haptic(.light)
-                viewModel.activeFrameSource = viewModel.activeFrameSource == .iPhone ? .rayBan : .iPhone
-            } label: {
-                VStack(spacing: 4) {
-                    Image(systemName: viewModel.activeFrameSource.icon)
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(frameSourceColor)
-                        .hudGlow(frameSourceColor, radius: 4)
-                    Text(viewModel.activeFrameSource.shortLabel)
-                        .font(.hudMono(10, weight: .semibold))
-                        .textCase(.uppercase)
-                        .tracking(1)
-                        .foregroundStyle(Color.hudMuted)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .accessibilityLabel("Cambiar de cámara, ahora: \(viewModel.activeFrameSource.rawValue)")
-        }
-        .padding(.horizontal, 24)
-        // Room for the reactor rings around the microphone button
-        .padding(.vertical, 18)
-        .hudPanel(border: .hudLineStrong)
-        .overlay(HUDCorners(length: 10).stroke(Color.hudCyan.opacity(0.8), lineWidth: 1.5))
-        .padding(.horizontal, 12)
-    }
-
-    /// Microphone button; in standby ("Say 'Hey Claude'") reactor rings rotate around it
-    private var micButton: some View {
-        Button {
-            haptic(viewModel.state == .speaking ? .rigid : .medium)
-            if viewModel.state == .speaking {
-                viewModel.interruptSpeaking()
-            } else if viewModel.canTalk {
-                viewModel.toggleListening()
-            } else {
-                Task { await viewModel.connect() }
-            }
-        } label: {
-            ZStack {
-                Circle()
-                    .fill(RadialGradient(colors: [micButtonColor, micButtonColor.opacity(0.55)],
-                                         center: .center, startRadius: 6, endRadius: 40))
-                    .overlay(Circle().strokeBorder(micButtonColor, lineWidth: 1.5))
-                    .shadow(color: micButtonColor.opacity(micIsDimmed ? 0 : 0.6), radius: 16)
-                if viewModel.isProcessing && viewModel.state == .thinking {
-                    ProgressView().tint(micIconColor)
-                } else {
-                    Image(systemName: micButtonIcon)
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(micIconColor)
-                        .contentTransition(.symbolEffect(.replace))
-                }
-            }
-            .frame(width: 72, height: 72)
-            .background { micHalo }
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-        .accessibilityLabel(micAccessibilityLabel)
-    }
-
-    @ViewBuilder
-    private var micHalo: some View {
-        switch viewModel.state {
-        case .standby:
-            ReactorRings(diameter: 112).transition(.opacity)
-        case .listening:
-            ListeningPulse(color: .hudBad)
-        default:
-            Circle()
-                .strokeBorder(Color.hudLineStrong, lineWidth: HUDMetrics.hairline)
-                .frame(width: 88, height: 88)
-                .allowsHitTesting(false)
-        }
-    }
-
-    // MARK: - Helpers
-
-    @ViewBuilder
-    private var stateIcon: some View {
-        switch viewModel.state {
-        case .disconnected: Image(systemName: "wifi.slash")
-        case .idle: Image(systemName: "checkmark")
-        case .standby: Image(systemName: "ear")
-        case .listening: Image(systemName: "waveform")
-        case .thinking: Image(systemName: "brain")
-        case .speaking: Image(systemName: "speaker.wave.2.fill")
-        }
-    }
-
-    private var stateColor: Color {
-        switch viewModel.state {
-        case .disconnected: return .hudBad
-        case .idle: return .hudOK
-        case .standby: return .hudCyan
-        case .listening: return .hudBad
-        case .thinking: return .hudWarn
-        case .speaking: return .hudCyan
-        }
-    }
-
-    /// Without a connection the button is dimmed (tapping reconnects)
-    private var micIsDimmed: Bool {
-        switch viewModel.state {
-        case .listening, .thinking, .speaking: return false
-        default: return !viewModel.canTalk
-        }
-    }
-
-    private var micButtonColor: Color {
-        switch viewModel.state {
-        case .listening: return .hudBad
-        case .thinking: return .hudGold
-        case .speaking: return .hudCyan
-        default: return micIsDimmed ? .hudLineStrong : .hudCyan
-        }
-    }
-
-    /// Night-blue icon on a glowing button, light one on a dimmed button
-    private var micIconColor: Color {
-        micIsDimmed ? .hudInk : .hudBackground
-    }
-
-    private var micButtonIcon: String {
-        switch viewModel.state {
-        case .listening: return "mic.fill"
-        case .thinking: return "ellipsis"
-        case .speaking: return "stop.fill"
-        case .disconnected: return "wifi.slash"
-        case .idle, .standby: return "mic"
-        }
-    }
-
-    private var micAccessibilityLabel: String {
-        switch viewModel.state {
-        case .listening: return "Dejar de escuchar"
-        case .speaking: return "Interrumpir"
-        case .disconnected: return "Conectar"
-        case .standby: return "Hablar, o decí \"Hey Claude\""
-        default: return "Hablar"
-        }
-    }
-
-    private var routeColor: Color {
-        switch viewModel.route {
-        case .pc: return viewModel.isReconnecting ? .hudWarn : .hudOK
-        case .none: return .hudBad
-        }
-    }
-
-    private var routeIcon: String {
-        switch viewModel.route {
-        case .pc: return "desktopcomputer"
-        case .none: return "wifi.slash"
-        }
-    }
-
-    private var routeLabel: String {
-        switch viewModel.route {
-        case .pc: return viewModel.isReconnecting ? "PC…" : (viewModel.isWatching ? "PC · 👁" : "PC")
-        case .none: return "Sin PC"
-        }
-    }
-
-    private var routeAccessibility: String {
-        switch viewModel.route {
-        case .pc: return viewModel.isWatching ? "Conectada a la PC, vigilando" : "Conectada a la PC"
-        case .none: return "Sin conexión"
-        }
-    }
-
-    private var frameSourceColor: Color {
-        switch viewModel.frameSourceStatus {
-        case .connected: return .hudOK
-        case .standby: return .hudOK.opacity(0.7)
-        case .connecting: return .hudWarn
-        case .error: return .hudBad
-        case .disconnected: return .hudMuted
-        }
-    }
-
     private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
         UIImpactFeedbackGenerator(style: style).impactOccurred()
     }
 }
 
-// MARK: - Approval card (permission relay)
+// MARK: - The button to talk
 
-struct PermissionCard: View {
-    let request: PermissionRequest
-    let answer: (Bool) -> Void
+/// A tap starts and ends listening (or stops Claude talking); held down it listens until it is let go.
+struct TalkButton: View {
+    @ObservedObject var viewModel: SessionViewModel
+    @GestureState private var isPressed = false
+    @State private var holdTask: Task<Void, Never>?
+    @State private var isHolding = false
+
+    private static let holdDelay: UInt64 = 300_000_000
+    private static let size: CGFloat = 116
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Confirmar: \(request.toolName)", systemImage: "lock.shield.fill")
-                .font(.hudDisplay(13))
-                .textCase(.uppercase)
-                .foregroundStyle(Color.hudGold)
-                .hudGlow(.hudGold, radius: 4)
-            if !request.description.isEmpty {
-                Text(request.description).font(.caption).foregroundStyle(Color.hudInk)
-            }
-            if !request.inputPreview.isEmpty {
-                Text(request.inputPreview)
-                    .font(.hudMono(11, weight: .regular))
-                    .foregroundStyle(Color.hudInk)
-                    .lineLimit(4)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.hudBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
-                    .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius).strokeBorder(Color.hudLine, lineWidth: HUDMetrics.hairline))
-            }
-            HStack {
-                Button(role: .destructive) { answer(false) } label: {
-                    Label("No", systemImage: "xmark").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(HUDButtonStyle(color: .hudBad))
-                Button { answer(true) } label: {
-                    Label("Permitir", systemImage: "checkmark").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(HUDButtonStyle(color: .hudOK, filled: true))
-            }
-            Text("Decí “confirmo” para aceptar. Cualquier otra cosa es un no.").font(.hudMono(10)).foregroundStyle(Color.hudMuted)
+        ZStack {
+            Circle().fill(isDimmed ? Color.hudSurface : Color.hudAccent)
+            icon
         }
-        .padding(14)
-        .hudPanel(border: Color.hudGold.opacity(0.7), glow: Color.hudGold.opacity(0.3), accent: .hudGold, tint: .hudGold)
+        .frame(width: Self.size, height: Self.size)
+        .scaleEffect(isPressed ? 0.95 : 1)
+        .animation(.easeOut(duration: 0.12), value: isPressed)
+        .contentShape(Circle())
+        .gesture(DragGesture(minimumDistance: 0).updating($isPressed) { _, pressed, _ in pressed = true })
+        // Also comes when iOS cancels the touch – then nothing must be left listening
+        .onChange(of: isPressed) { _, pressed in pressed ? began() : ended() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { tap() }
+    }
+
+    private var isDimmed: Bool { viewModel.state == .disconnected }
+
+    @ViewBuilder
+    private var icon: some View {
+        switch viewModel.state {
+        case .listening, .speaking: SoundBars(color: .hudBackground)
+        case .thinking: ProgressView().controlSize(.large).tint(Color.hudBackground)
+        case .disconnected: symbol("wifi.slash", color: .hudInk)
+        case .idle, .standby: symbol("mic.fill", color: .hudBackground)
+        }
+    }
+
+    private func symbol(_ name: String, color: Color) -> some View {
+        Image(systemName: name).font(.system(size: 40, weight: .medium)).foregroundStyle(color)
+    }
+
+    private var accessibilityLabel: String {
+        switch viewModel.state {
+        case .listening: return "Dejar de escuchar"
+        case .speaking: return "Frenar"
+        case .disconnected: return "Conectar"
+        default: return "Hablar"
+        }
+    }
+
+    private func began() {
+        holdTask?.cancel()
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: Self.holdDelay)
+            guard !Task.isCancelled, viewModel.canTalk else { return }
+            isHolding = true
+            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+            viewModel.beginHold()
+        }
+    }
+
+    private func ended() {
+        holdTask?.cancel()
+        holdTask = nil
+        if isHolding {
+            isHolding = false
+            viewModel.endHold()
+        } else {
+            tap()
+        }
+    }
+
+    private func tap() {
+        UIImpactFeedbackGenerator(style: viewModel.state == .speaking ? .rigid : .medium).impactOccurred()
+        if viewModel.state == .speaking {
+            viewModel.interruptSpeaking()
+        } else if viewModel.canTalk {
+            viewModel.toggleListening()
+        } else {
+            Task { await viewModel.connect() }
+        }
     }
 }
 
-// MARK: - Microphone is listening
-
-/// Pulsing ring while the microphone is open (stands still with "Reduce Motion")
-struct ListeningPulse: View {
+/// Moving bars while somebody talks; they stand still with "Reduce Motion"
+struct SoundBars: View {
     let color: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
+
+    private static let heights: [CGFloat] = [22, 40, 54, 34, 46]
+    private static let framesPerSecond = 15.0
 
     var body: some View {
-        Circle()
-            .stroke(color.opacity(0.5), lineWidth: 3)
-            .frame(width: 84, height: 84)
-            .scaleEffect(pulse ? 1.25 : 1.0)
-            .opacity(pulse ? 0 : 1)
-            .shadow(color: color, radius: 6)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onAppear {
-                guard !reduceMotion else { return }
-                pulse = false
-                withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: false)) { pulse = true }
-            }
-    }
-}
-
-// MARK: - iPhone camera preview
-
-struct CameraPreviewView: UIViewRepresentable {
-    let session: AVCaptureSession
-
-    func makeUIView(context: Context) -> PreviewContainerView {
-        let view = PreviewContainerView()
-        view.previewLayer.session = session
-        view.previewLayer.videoGravity = .resizeAspectFill
-        return view
-    }
-
-    func updateUIView(_ uiView: PreviewContainerView, context: Context) {}
-
-    final class PreviewContainerView: UIView {
-        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-        var previewLayer: AVCaptureVideoPreviewLayer {
-            // layerClass is set to AVCaptureVideoPreviewLayer above
-            layer as! AVCaptureVideoPreviewLayer // swiftlint:disable:this force_cast
-        }
-    }
-}
-
-// MARK: - Glasses preview
-
-/// Separate subview so that only it is redrawn on every video frame.
-struct RayBanLayer: View {
-    @ObservedObject var rayBanManager: RayBanManager
-    let status: FrameSourceStatus
-    let isConnected: Bool
-
-    var body: some View {
-        ZStack {
-            RayBanVideoView(rayBanManager: rayBanManager)
-            if rayBanManager.latestImage == nil && rayBanManager.lastPhotoImage == nil {
-                HUDBackdrop()
-                VStack(spacing: 18) {
-                    lens
-                    if status == .standby && isConnected {
-                        HUDLabel("Cámara apagada")
-                        Text("Los lentes sacan una foto solo cuando preguntás por algo que ves: “¿Qué es esto?”")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.hudMuted)
-                            .multilineTextAlignment(.center)
-                    } else if status.isConnected {
-                        ProgressView().tint(.hudCyan)
-                        HUDLabel("Recibiendo la imagen de los lentes…")
-                    } else {
-                        Text(isConnected ? status.label : "Primero conectá la PC")
-                            .font(.hudMono(13))
-                            .foregroundStyle(Color.hudMuted)
-                            .multilineTextAlignment(.center)
-                    }
+        TimelineView(.animation(minimumInterval: 1 / Self.framesPerSecond, paused: reduceMotion)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 7) {
+                ForEach(Self.heights.indices, id: \.self) { index in
+                    let wave = reduceMotion ? 1 : 0.65 + 0.35 * sin(time * 6 + Double(index) * 1.3)
+                    Capsule().fill(color).frame(width: 7, height: Self.heights[index] * wave)
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 32)
-                .overlay(HUDCorners(length: 18).stroke(Color.hudCyan.opacity(0.7), lineWidth: 2))
-                .padding(.horizontal, 32)
-                .accessibilityElement(children: .combine)
             }
         }
-    }
-
-    /// Glasses icon inside a stationary lens made of hairlines
-    private var lens: some View {
-        ZStack {
-            Circle()
-                .fill(RadialGradient(colors: [Color.hudGlow, .clear], center: .center, startRadius: 0, endRadius: 64))
-            Circle()
-                .strokeBorder(Color.hudLineStrong, lineWidth: HUDMetrics.hairline)
-            Circle()
-                .stroke(Color.hudRing, style: StrokeStyle(lineWidth: HUDMetrics.hairline, dash: [3, 4]))
-                .padding(10)
-            Image(systemName: "eyeglasses")
-                .font(.system(size: 46, weight: .thin))
-                .foregroundStyle(Color.hudCyan)
-                .hudGlow(radius: 10)
-        }
-        .frame(width: 128, height: 128)
+        .frame(height: 54)
         .accessibilityHidden(true)
     }
 }
 
-/// Removes the last photo from the background
-struct PhotoCloseButton: View {
+// MARK: - Glasses
+
+/// Glasses (or iPhone camera) with battery. A view of its own, so a new video frame does not redraw the whole screen.
+struct GlassesBadge: View {
     @ObservedObject var rayBanManager: RayBanManager
+    let source: FrameSourceType
+    let status: FrameSourceStatus
+
+    private static let lowBattery = 20
+    /// Shown in demo mode, where there are no glasses
+    private static let demoBattery = 78
+
+    private var battery: Int? {
+        guard source == .rayBan else { return nil }
+        return rayBanManager.batteryLevel ?? (DemoMode.isActive ? Self.demoBattery : nil)
+    }
+
+    private var color: Color {
+        if case .error = status { return .hudBad }
+        return (battery ?? 100) <= Self.lowBattery ? .hudBad : .hudMuted
+    }
 
     var body: some View {
-        if rayBanManager.lastPhotoImage != nil {
-            HStack {
-                Spacer()
-                Button { rayBanManager.clearLastPhoto() } label: {
-                    Label("Quitar foto", systemImage: "xmark")
-                }
-                .buttonStyle(HUDButtonStyle(color: .hudInk))
-                .background(Color.hudBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
-            }
+        HStack(spacing: 6) {
+            Image(systemName: source.icon).font(.system(size: 17, weight: .medium))
+            if let battery { Text("\(battery) %").font(.system(size: 17)).monospacedDigit() }
         }
+        .foregroundStyle(color)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(battery.map { "Lentes, batería \($0) por ciento" } ?? source.rawValue)
     }
 }
 
-struct BatteryBadge: View {
+/// The picture Claude got last, small, with a cross to remove it
+struct GlassesPhoto: View {
     @ObservedObject var rayBanManager: RayBanManager
 
     var body: some View {
-        if let battery = rayBanManager.batteryLevel {
-            Text("\(battery) %")
-                .font(.hudMono(11, weight: .medium))
-                .foregroundStyle(battery < 15 ? Color.hudBad : Color.hudInk)
-                .accessibilityLabel("Batería de los lentes: \(battery) por ciento")
-        }
-    }
-}
-
-struct RayBanVideoView: UIViewRepresentable {
-    @ObservedObject var rayBanManager: RayBanManager
-
-    func makeUIView(context: Context) -> UIImageView {
-        let view = UIImageView()
-        view.backgroundColor = UIColor(Color.hudBackground)
-        view.contentMode = .scaleAspectFill
-        view.clipsToBounds = true
-        return view
-    }
-
-    /// Called on every new frame (this used to run on a display link,
-    /// which created a task per screen frame).
-    func updateUIView(_ uiView: UIImageView, context: Context) {
-        uiView.image = rayBanManager.latestImage ?? rayBanManager.lastPhotoImage
-    }
-
-    /// Always exactly the space that is there. By default the view would become as large as the photo
-    /// (1440 points and more) and push all buttons off the screen.
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
-        proposal.replacingUnspecifiedDimensions(by: .zero)
-    }
-}
-
-
-// MARK: - Running timers
-
-struct TimersBar: View {
-    let timers: [RunningTimer]
-    let onCancel: (RunningTimer) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(timers) { timer in
-                    Button { onCancel(timer) } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: timer.isAlarm ? "alarm.fill" : "timer")
-                            Text(timer.label).lineLimit(1)
-                            TimelineView(.periodic(from: .now, by: 1)) { context in
-                                Text(Self.remaining(until: timer.fireDate, now: context.date, isAlarm: timer.isAlarm))
-                                    .monospacedDigit()
-                            }
-                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).opacity(0.6)
+        if rayBanManager.latestImage != nil || rayBanManager.lastPhotoImage != nil {
+            RayBanVideoView(rayBanManager: rayBanManager)
+                .frame(height: 170)
+                .clipShape(RoundedRectangle(cornerRadius: HUDMetrics.radius, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    if rayBanManager.lastPhotoImage != nil {
+                        Button { rayBanManager.clearLastPhoto() } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(Color.hudInk)
+                                .frame(width: 34, height: 34)
+                                .background(Color.hudBackground, in: Circle())
+                                .padding(8)
                         }
-                        .font(.hudMono(12, weight: .semibold))
-                        .textCase(.uppercase)
-                        .foregroundStyle(Color.hudGold)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .hudPanel(border: Color.hudGold.opacity(0.7), glow: Color.hudGold.opacity(0.25), tint: .hudGold)
+                        .accessibilityLabel("Quitar foto")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(timer.isAlarm ? "Alarma" : "Temporizador") \(timer.label), tocá para borrar")
                 }
-            }
-            .padding(.horizontal, 16)
         }
-    }
-
-    static func remaining(until date: Date, now: Date, isAlarm: Bool) -> String {
-        if isAlarm {
-            return date.formatted(date: .omitted, time: .shortened)
-        }
-        let seconds = max(0, Int(date.timeIntervalSince(now)))
-        return seconds >= 3600
-            ? String(format: "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
-            : String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
-}
-
-// MARK: - Confirmation before call, message, navigation
-
-struct ActionConfirmationCard: View {
-    let confirmation: ActionConfirmation
-    let onSelect: (ActionConfirmation.Option) -> Void
-    let onCancel: () -> Void
-
-    private var icon: String {
-        switch confirmation.kind {
-        case .call: return "phone.fill"
-        case .message: return "message.fill"
-        case .navigate: return "map.fill"
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(confirmation.title, systemImage: icon)
-                .font(.hudDisplay(14))
-                .textCase(.uppercase)
-                .foregroundStyle(Color.hudOK)
-                .hudGlow(.hudOK, radius: 4)
-            if case .message(let text) = confirmation.kind {
-                Text("“\(text)”").font(.caption).foregroundStyle(Color.hudInk).lineLimit(3)
-            }
-            ForEach(confirmation.options) { option in
-                Button { onSelect(option) } label: {
-                    Label(option.label, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(HUDButtonStyle(color: .hudOK, filled: true))
-            }
-            Button(role: .cancel, action: onCancel) {
-                Text("Cancelar").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(HUDButtonStyle(color: .hudMuted))
-            if confirmation.options.count == 1 {
-                Text("Decí “confirmo” para aceptar. Cualquier otra cosa es un no.").font(.hudMono(10)).foregroundStyle(Color.hudMuted)
-            }
-        }
-        .padding(14)
-        .hudPanel(border: Color.hudOK.opacity(0.7), glow: Color.hudOK.opacity(0.25), accent: .hudOK, tint: .hudOK)
     }
 }

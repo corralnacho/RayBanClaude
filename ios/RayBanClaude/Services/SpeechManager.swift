@@ -108,6 +108,11 @@ final class SpeechManager: NSObject, ObservableObject {
     private var standbyRefreshTimer: Timer?
     private var pauseThreshold: TimeInterval = 1.5
     private var pauseHandled = false
+    /// The microphone button is held down: only letting go ends the sentence, not a pause
+    private(set) var isHeld = false
+    private var hasLetGo = false
+    /// After letting go, the last word may still be on its way through the recognition
+    private static let lastWordWait: TimeInterval = 0.8
     /// Command came via the wake word → only the part after it counts
     private var viaWakeWord = false
     /// Every recognition session gets a number – callbacks from old sessions are ignored
@@ -136,8 +141,11 @@ final class SpeechManager: NSObject, ObservableObject {
 
     /// Language for recognition and voice (used to be fixed to English – German was not understood).
     func setLanguage(_ code: String) {
+        let hasChanged = code != languageCode
         languageCode = code
         speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: code))
+        // Waiting for "Hey Claude" would otherwise go on in the old language for minutes
+        if hasChanged, listenMode == .standby { enterStandby() }
     }
 
     func setPauseThreshold(_ threshold: TimeInterval) {
@@ -218,7 +226,33 @@ final class SpeechManager: NSObject, ObservableObject {
         }
     }
 
+    /// Listens for as long as the button is held
+    func startHeldListening() throws {
+        try startListening(mode: .command)
+        isHeld = true
+    }
+
+    /// The button was let go: send what was said right away
+    func endHeldListening() {
+        guard isHeld else { return }
+        isHeld = false
+        hasLetGo = true
+        guard listenMode == .command else { return }
+        sink.set(nil)
+        recognitionRequest?.endAudio()
+        let session = generation
+        silenceTimer?.invalidate()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: Self.lastWordWait, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == session, !self.pauseHandled else { return }
+                self.transcribedText.isEmpty ? self.handleRecognitionEnd() : self.handlePause()
+            }
+        }
+    }
+
     func stopListening() {
+        isHeld = false
+        hasLetGo = false
         generation += 1 // discard in-flight callbacks
         silenceTimer?.invalidate()
         silenceTimer = nil
@@ -306,9 +340,9 @@ final class SpeechManager: NSObject, ObservableObject {
             noSpeechTimer?.invalidate()
             noSpeechTimer = nil
             transcribedText = viaWakeWord ? (WakeWord.command(in: text) ?? text) : text
-            guard !transcribedText.isEmpty else { return }
-            resetSilenceTimer()
-            if isFinal { handlePause() }
+            guard !transcribedText.isEmpty, !isHeld else { return }
+            // After letting go, the timer for the last word already runs
+            if isFinal { handlePause() } else if !hasLetGo { resetSilenceTimer() }
         case .bargeIn:
             if let command = WakeWord.command(in: text) {
                 // “Hey Claude …” while speaking: cut the reply off and take the new command
@@ -334,6 +368,8 @@ final class SpeechManager: NSObject, ObservableObject {
 
     /// Recognition ended (error, silence, Apple's time limit)
     private func handleRecognitionEnd() {
+        // While the button is held, the words so far are kept until it is let go
+        if isHeld { return }
         if listenMode == .standby {
             scheduleStandbyRestart()
             return

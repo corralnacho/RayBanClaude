@@ -122,14 +122,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
         onLocalNetwork = local
         networkReachable = reachable
         guard changed, reachable, !isManualDisconnect, authFailure == nil else { return }
-        // Wi-Fi gone but still connected via the home address → the connection is dead: go straight to Tailscale
-        if state == .connected, !isRemote, !local, config.hasRemoteHost {
-            closeSocket()
-            hostQueue.removeAll()
-            state = .connecting
-            openWebSocket()
-            return
-        }
+        // A working connection is left alone: both addresses go through Tailscale, which survives the change by itself
         guard case .failed = state else { return }
         // Network is back or changed: don't wait for the next scheduled attempt
         reconnectAttempts = 0
@@ -263,7 +256,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
                 text: json["text"] as? String,
                 rows: json["rows"] as? [String],
                 isYourTurn: json["your_turn"] as? Bool,
-                needsAnother: json["again"] as? Bool ?? false
+                needsAnother: json["again"] as? Bool ?? false,
+                hint: json["hint"] as? String
             ))
         case "ack":
             if let id = json["id"] as? String {
@@ -407,6 +401,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
         let source: FrameSourceType
         let mode: VisionMode
         var image: Data?
+        /// Second and third photo of the same question
+        var moreImages: [Data] = []
         var inReplyTo: String?
         /// A live-watching frame (no words from the user)
         var isWatch = false
@@ -414,6 +410,11 @@ final class ClaudeBridge: NSObject, ObservableObject {
         var isChess = false
         /// The user pressed the button because the opponent has moved
         var isPressed = false
+
+        /// "image2", "image3" – names the PC expects
+        var numberedImages: [(key: String, image: Data)] {
+            moreImages.enumerated().map { ("image\($0.offset + 2)", $0.element) }
+        }
     }
 
     /// Sends over the WebSocket; large images via HTTP upload (avoids Base64 bloat).
@@ -423,6 +424,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
             do {
                 try await upload(message, image: image)
                 return
+            } catch let error as BridgeError where error.isRefusal {
+                throw error
             } catch {
                 print("[Connection] Upload failed, sending via WebSocket: \(error.localizedDescription)")
             }
@@ -440,6 +443,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
             "mode_prompt": message.mode.systemPrompt,
         ]
         if let image = message.image { payload["image"] = image.base64EncodedString() }
+        for (key, image) in message.numberedImages { payload[key] = image.base64EncodedString() }
         if let reply = message.inReplyTo { payload["in_reply_to"] = reply }
         if message.isWatch { payload["watch"] = true }
         if message.isChess { payload["chess"] = true }
@@ -461,6 +465,9 @@ final class ClaudeBridge: NSObject, ObservableObject {
             do {
                 try await upload(message, image: image, host: host)
                 return
+            } catch let error as BridgeError where error.isRefusal {
+                // The PC did answer: wrong token or photo too large. Another way would end the same
+                throw error
             } catch {
                 lastError = error
                 onPhotoProgress?("No pude subir la foto, pruebo de nuevo: \(error.localizedDescription)")
@@ -590,9 +597,12 @@ final class ClaudeBridge: NSObject, ObservableObject {
         for (key, value) in fields {
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
         }
-        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"frame.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
-        body.append(image)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        for (key, photo) in [("image", image)] + message.numberedImages {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"; filename=\"frame.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
+            body.append(photo)
+            body.append(Data("\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)--\r\n".utf8))
         request.httpBody = body
 
         // A limit for the whole upload: the request timeout alone starts over with every byte that trickles through
@@ -697,11 +707,18 @@ enum BridgeError: LocalizedError {
     /// Every address that was tried, each with its reason
     case addressesFailed([AddressFailure])
 
+    /// The PC answered and said no (4xx) – trying the same again is pointless
+    var isRefusal: Bool {
+        if case .http(let code) = self { return (400..<500).contains(code) }
+        return false
+    }
+
     var errorDescription: String? {
         switch self {
         case .notConnected: return "Sin conexión con la PC"
         case .notConfigured: return "Falta la dirección de la PC. Escaneá el código QR del panel"
         case .http(401): return "Clave incorrecta. Escaneá de nuevo el código QR"
+        case .http(413): return "La foto es demasiado grande"
         case .http(429): return "Demasiados intentos fallidos. Esperá 15 minutos"
         case .http(503): return "Claude está saturado. Probá en un momento"
         case .http(let code): return "La PC respondió con el error \(code)"

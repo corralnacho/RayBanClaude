@@ -8,7 +8,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { Chess, DEFAULT_POSITION } from 'chess.js'
 import { CHESS_MOVE_TIME_MS, CHESS_PHOTOS_MAX } from '../lib/constants.ts'
 import {
-  fenFromPlacement, fullMove, Game, gameOverText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
+  fenFromPlacement, fullMove, Game, gameOverText, hintText, matchLongLine, matchMoves, moveFromUci, parseRows, placementOf, reviewText, spokenMove, viewRows, worstMoves,
 } from '../lib/chess.ts'
 import type { Side } from '../lib/chess.ts'
 import { crashEngine, evaluate, stopEngine } from '../lib/engine.ts'
@@ -236,6 +236,22 @@ describe('Stockfish', () => {
     expect(reviewText(mistakes, 3)).toContain('En tu jugada 3 moviste caballo de ge ocho a efe seis. Convenía')
     expect(reviewText([], 0)).toContain('No llegué a ver')
   }, ENGINE_TEST_TIMEOUT_MS)
+})
+
+describe('hints', () => {
+  const hint = (fen: string, san: string): string => hintText(new Chess(fen).move(san))
+  test('point the way without giving the move away', () => {
+    expect(hint('6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1', 'Ra8#')).toBe('Hay mate en una.')
+    expect(hint('rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', 'exd5')).toBe('Hay una captura buena.')
+    expect(hint('4k3/8/8/8/8/8/8/R3K3 w - - 0 1', 'Ra8+')).toBe('Buscá un jaque.')
+    // A pawn attacks the bishop
+    expect(hint('rnbqkbnr/1ppp1ppp/p7/1B2p3/4P3/8/PPPP1PPP/RNBQK1NR w KQkq - 0 3', 'Ba4')).toBe('Cuidado con tu alfil.')
+    expect(hint(DEFAULT_POSITION, 'Nf3')).toBe('Pensá en el caballo.')
+  })
+  test('never name a square', () => {
+    const game = new Chess()
+    game.moves({ verbose: true }).forEach(move => expect(hintText(move)).not.toMatch(/[a-h][1-8]/))
+  })
 })
 
 describe('the engine under trouble', () => {

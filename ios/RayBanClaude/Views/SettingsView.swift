@@ -13,12 +13,13 @@ struct SettingsView: View {
     @State private var showRayBanInstructions = false
     @State private var showAddCustomMode = false
 
-    private let accent = Color.hudCyan
+    private let accent = Color.hudAccent
 
     var body: some View {
         NavigationStack {
             List {
                 Group {
+                    appearanceSection
                     talkSection
                     voiceSection
                     listeningSection
@@ -61,11 +62,9 @@ struct SettingsView: View {
                 Image(systemName: viewModel.isConnected ? "checkmark.circle.fill" : "xmark.circle.fill")
                     .font(.system(size: 22))
                     .foregroundStyle(statusColor)
-                    .hudGlow(statusColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(viewModel.isConnected ? "Conectada" : "Sin conexión")
                         .font(.hudDisplay(15))
-                        .textCase(.uppercase)
                         .foregroundStyle(Color.hudInk)
                     Text(connectionDetail)
                         .font(.caption).foregroundStyle(Color.hudMuted)
@@ -191,7 +190,7 @@ struct SettingsView: View {
         } header: {
             HUDLabel("Modos")
         } footer: {
-            Text("Cada modo le dice a Claude cómo ayudarte. Activo: \(modeManager.activeMode.name). Deslizá a la izquierda para borrar los tuyos.")
+            Text("Cada modo le dice a Claude cómo ayudarte. Activo: \(modeManager.activeMode.name). También podés decir “modo estudio”. Deslizá a la izquierda para borrar los tuyos.")
         }
     }
 
@@ -222,7 +221,7 @@ struct SettingsView: View {
     private var rayBanSection: some View {
         Section {
             HStack(spacing: 14) {
-                Image(systemName: "eyeglasses").font(.system(size: 22)).foregroundStyle(accent).hudGlow(accent)
+                Image(systemName: "eyeglasses").font(.system(size: 22)).foregroundStyle(accent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rayBanManager.deviceModel ?? rayBanManager.glassesName).font(.body)
                     if rayBanManager.deviceModel != nil {
@@ -283,6 +282,19 @@ struct SettingsView: View {
 
     // MARK: - How to talk to Claude
 
+    private var appearanceSection: some View {
+        Section {
+            Picker("Aspecto", selection: $viewModel.config.appearance) {
+                ForEach(Appearance.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            HUDLabel("Aspecto")
+        } footer: {
+            Text("Automático: claro u oscuro, como esté el iPhone.")
+        }
+    }
+
     private var talksByButton: Binding<Bool> {
         Binding(
             get: { !viewModel.config.wakeWordEnabled },
@@ -323,11 +335,13 @@ struct SettingsView: View {
                 LabeledContent("Velocidad", value: "\(Int((viewModel.config.voiceRate / ClaudeConfig.normalVoiceRate * 100).rounded())) %")
                 Slider(value: $viewModel.config.voiceRate, in: ClaudeConfig.voiceRates, step: 0.02)
             }
+            Toggle("Contestar en silencio", isOn: $viewModel.config.isSilent)
+            Toggle("Tono suave mientras piensa", isOn: $viewModel.config.thinkingSound)
             Button { viewModel.previewVoice() } label: { Label("Escuchar cómo suena", systemImage: "play.circle") }
         } header: {
             HUDLabel("Voz de los lentes")
         } footer: {
-            Text("También podés decir “más despacio”, “más rápido” o “repetí”.")
+            Text("También podés decir “más despacio”, “más rápido” o “repetí”. Con “en silencio” contesta solo en la pantalla, y con “con voz” vuelve a hablar.")
         }
     }
 
@@ -363,7 +377,7 @@ struct SettingsView: View {
         } header: {
             HUDLabel("Cómo te escucha")
         } footer: {
-            Text("Si te corta antes de terminar, subí la pausa. Decí “basta” para interrumpirlo, “vigilá…” o “avisame cuando…” para que mire por vos, y “dejá de vigilar” para cortar. “Guardá esto” pasa el pizarrón a un apunte en tu PC.")
+            Text("Si te corta antes de terminar, subí la pausa. Decí “basta” para interrumpirlo, “vigilá…” o “avisame cuando…” para que mire por vos, y “dejá de vigilar” para cortar. “Guardá esto” pasa el pizarrón a un apunte en tu PC. “Sumá otra foto” junta hasta tres para una pregunta.")
         }
     }
 
@@ -446,7 +460,7 @@ struct VoicePickerView: View {
                 }
                 Spacer()
                 if viewModel.config.voiceIdentifier == identifier {
-                    Image(systemName: "checkmark").foregroundStyle(Color.hudCyan)
+                    Image(systemName: "checkmark").foregroundStyle(Color.hudAccent)
                 }
             }
         }
@@ -532,7 +546,7 @@ struct AddCustomModeView: View {
                                 Button { selectedIcon = icon } label: {
                                     Image(systemName: icon)
                                         .frame(width: 34, height: 34)
-                                        .foregroundStyle(isSelected ? Color.white : Color.hudInk)
+                                        .foregroundStyle(isSelected ? Color.hudBackground : Color.hudInk)
                                         .background(RoundedRectangle(cornerRadius: HUDMetrics.radius)
                                             .fill(isSelected ? (Color(hex: selectedColor) ?? .orange) : Color.hudSurface))
                                         .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius)
@@ -549,7 +563,7 @@ struct AddCustomModeView: View {
                                     Circle()
                                         .fill(Color(hex: hex) ?? .orange)
                                         .frame(width: 34, height: 34)
-                                        .overlay(Circle().strokeBorder(.white, lineWidth: selectedColor == hex ? 3 : 0))
+                                        .overlay(Circle().strokeBorder(Color.hudInk, lineWidth: selectedColor == hex ? 3 : 0))
                                 }
                                 .buttonStyle(.plain)
                             }

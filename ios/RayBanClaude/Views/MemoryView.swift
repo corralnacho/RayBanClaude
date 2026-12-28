@@ -43,7 +43,7 @@ struct MemoryView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.text)
                                 Text(item.created, format: .dateTime.day().month().year())
-                                    .font(.hudMono(10)).foregroundStyle(Color.hudMuted)
+                                    .font(.hudSmall(10)).foregroundStyle(Color.hudMuted)
                             }
                         }
                         .onDelete { offsets in
@@ -104,7 +104,7 @@ struct MemoryImportView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.hudBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: HUDMetrics.radius))
                         .overlay(RoundedRectangle(cornerRadius: HUDMetrics.radius)
-                            .strokeBorder(Color.hudLineStrong, lineWidth: HUDMetrics.hairline))
+                            .strokeBorder(Color.hudLine, lineWidth: HUDMetrics.hairline))
                     Button {
                         UIPasteboard.general.string = Self.prompt
                         copied = true

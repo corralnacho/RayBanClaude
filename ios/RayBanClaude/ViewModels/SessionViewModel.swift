@@ -27,7 +27,9 @@ final class SessionViewModel: ObservableObject {
     @Published private(set) var transcript: [TranscriptMessage] = []
     @Published private(set) var currentTranscription: String = ""
     @Published private(set) var isConnected: Bool = false
-    @Published private(set) var isProcessing: Bool = false
+    @Published private(set) var isProcessing: Bool = false {
+        didSet { if isProcessing != oldValue { setThinkingSound(isProcessing) } }
+    }
     @Published var errorMessage: String?
     @Published var notice: String?
 
@@ -62,6 +64,10 @@ final class SessionViewModel: ObservableObject {
 
     /// Live mode: the camera stays on and every question goes out with the current image
     @Published private(set) var isLive = false
+    /// Photos taken in advance for the next question ("sumá otra foto")
+    @Published private(set) var collectedPhotos: [Data] = []
+    /// The microphone button is held down
+    @Published private(set) var isHolding = false
     /// The connection dropped a moment ago – the app reconnects quietly and keeps listening
     @Published private(set) var isReconnecting = false
     /// The last connection drops with time and reason (Settings → Registro de cortes)
@@ -101,8 +107,25 @@ final class SessionViewModel: ObservableObject {
     private var chessLeavesButtonAlone = false
     /// Claude's last answer, for "repetí"
     private var lastAnswer = ""
-    /// After a voice sample the app does not listen for a follow-up
-    private var isPreviewingVoice = false
+    /// After a voice sample or a notice the app does not listen for a follow-up
+    private var skipsFollowUp = false
+    private var thinkingTask: Task<Void, Never>?
+    /// So long an answer may take before the soft tone starts, and so long until the next one
+    private static let thinkingDelay: TimeInterval = 5
+    private static let thinkingPause: TimeInterval = 6
+    /// The battery of the glasses is mentioned once, and again only after charging
+    private static let lowBattery = 20
+    private static let chargedBattery = 30
+    private var warnedAboutBattery = false
+    /// How long a notice waits for a quiet moment
+    private static let quietLimit: TimeInterval = 300
+    static let maxPhotos = 3
+    /// Photos taken in advance are forgotten after this time
+    private static let collectedValidity: TimeInterval = 300
+    private var collectedAt = Date.distantPast
+    /// When Claude last got a photo with a question – "traducilo" right after that is about this photo
+    private var askedWithPhotoAt = Date.distantPast
+    private static let sameImageValidity: TimeInterval = 120
     /// Fingerprint of the watch frame sent last – frames that barely differ are skipped
     private var lastWatchSignature: [UInt8]?
     /// While watching through the glasses: time with the camera off between two photos, to listen and to speak
@@ -149,25 +172,33 @@ final class SessionViewModel: ObservableObject {
         activeFrameSource = .rayBan
         isConnected = true
         frameSourceStatus = .connected
-        modeManager.setActiveMode(VisionMode.hvac)
+        modeManager.setActiveMode(DemoMode.showSuggestions ? VisionMode.study : VisionMode.general)
         transcript = [
-            TranscriptMessage(role: .user, text: "How old is the boiler and what does F28 mean?"),
-            TranscriptMessage(role: .assistant, text: "A Thermavia CondensPro 24 from 2014, so a good twelve years old. F28 means: ignition failed – first check whether the gas valve is open."),
-            TranscriptMessage(role: .user, text: "Set a timer for ten minutes for the pasta."),
-            TranscriptMessage(role: .system, text: "📱 Timer \"Pasta\" set for 10 min"),
-            TranscriptMessage(role: .assistant, text: "On it – I'll let you know in ten minutes."),
+            TranscriptMessage(role: .user, text: "Poné un temporizador de diez minutos."),
+            TranscriptMessage(role: .system, text: "📱 Temporizador de 10 min"),
+            TranscriptMessage(role: .assistant, text: "Listo, te aviso en diez minutos."),
+            TranscriptMessage(role: .user, text: "¿Qué dice el pizarrón?"),
+            TranscriptMessage(role: .system, text: "📸 Foto enviada"),
+            TranscriptMessage(role: .assistant, text: "La prueba de química es el viernes. Entra nomenclatura de hidrocarburos."),
         ]
         var confirmation: ActionConfirmation?
         if DemoMode.showConfirmation {
-            transcript.append(TranscriptMessage(role: .user, text: "Call Mom."))
-            transcript.append(TranscriptMessage(role: .system, text: "📱 Follow-up on the iPhone: call Mom (mobile)"))
-            confirmation = ActionConfirmation(kind: .call, title: "Call Mom?",
-                                              options: [.init(label: "Mom (mobile)", value: "+490000000000")])
+            transcript.append(TranscriptMessage(role: .user, text: "Llamá a mamá."))
+            confirmation = ActionConfirmation(kind: .call, title: "¿Llamar a mamá?",
+                                              options: [.init(label: "Mamá (celular)", value: "+5490000000000")])
         }
-        phoneActions.showDemo(timerLabel: "Pasta", seconds: 9 * 60 + 41, confirmation: confirmation)
-        memory.loadDemo(["Daughter is named Mia, birthday on May 3", "Drinks espresso without sugar", "Works as a heating engineer"])
+        if DemoMode.showConfirmation { phoneActions.showDemo(timerLabel: "Fideos", seconds: 9 * 60 + 41, confirmation: confirmation) }
+        memory.loadDemo(["Toma mate amargo", "Está aprendiendo inglés"])
         state = .standby
-        if DemoMode.showChess { chess.showDemo() }
+        if DemoMode.showSuggestions { transcript = [] }
+        if DemoMode.showListening {
+            state = .listening
+            currentTranscription = "¿Cómo se nombra este hidrocarburo"
+        }
+        if DemoMode.showChess {
+            chess.showDemo()
+            chess.hintsOnly = DemoMode.showHints
+        }
         if DemoMode.showPhoto { rayBanManager.showDemoPhoto() }
     }
 
@@ -182,6 +213,8 @@ final class SessionViewModel: ObservableObject {
         speechManager.wakeWordEnabled = config.wakeWordEnabled
         // Talking by button means: microphone only while the user speaks – so no listening for "stop" either
         speechManager.bargeInEnabled = config.wakeWordEnabled
+        chess.hintsOnly = config.chessHints
+        config.appearance.apply()
         phoneActions.memory = config.memoryEnabled ? memory : nil
         cameraManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
         rayBanManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
@@ -226,6 +259,12 @@ final class SessionViewModel: ObservableObject {
                 guard let self, self.activeFrameSource == .rayBan else { return }
                 self.frameSourceStatus = status
             }
+            .store(in: &cancellables)
+
+        rayBanManager.$batteryLevel
+            .compactMap { $0 }
+            .removeDuplicates()
+            .sink { [weak self] level in self?.batteryChanged(to: level) }
             .store(in: &cancellables)
 
         // Touchpad and capture button of the glasses (like Meta AI)
@@ -425,8 +464,8 @@ final class SessionViewModel: ObservableObject {
         }
         speechManager.onSpeechFinished = { [weak self] in
             guard let self, self.state == .speaking else { return }
-            if self.isPreviewingVoice {
-                self.isPreviewingVoice = false
+            if self.skipsFollowUp {
+                self.skipsFollowUp = false
                 self.state = self.restingState
                 self.goIdle()
                 return
@@ -556,7 +595,7 @@ final class SessionViewModel: ObservableObject {
         guard URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .contains(where: { $0.name == "metaWearablesAction" }) == true else {
             if url.host == PairingRequest.urlHost {
-                errorMessage = "Invalid pairing code – generate a new one in the dashboard"
+                errorMessage = "El código QR no sirve. Generá uno nuevo en el panel de la PC"
             }
             return
         }
@@ -650,6 +689,27 @@ final class SessionViewModel: ObservableObject {
         }
     }
 
+    /// Push-to-talk: listens as long as the button is held, whatever pauses the user makes
+    func beginHold() {
+        guard canTalk, !DemoMode.isActive else { return }
+        speechManager.stopSpeaking()
+        do {
+            try speechManager.startHeldListening()
+            isHolding = true
+            state = .listening
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+            goIdle()
+        }
+    }
+
+    func endHold() {
+        guard isHolding else { return }
+        isHolding = false
+        speechManager.endHeldListening()
+    }
+
     func startListening(noSpeechTimeout: TimeInterval? = nil) {
         do {
             try speechManager.startListening(mode: .command, noSpeechTimeout: noSpeechTimeout)
@@ -736,7 +796,7 @@ final class SessionViewModel: ObservableObject {
             return
         }
         // Commands the app handles itself: "stop", "start watching …", "stop watching"
-        if let command = VoiceCommand.parse(text) {
+        if let command = VoiceCommand.parse(text), isKnown(command) {
             currentTranscription = ""
             await run(command)
             return
@@ -760,11 +820,13 @@ final class SessionViewModel: ObservableObject {
         errorMessage = nil
         goIdle() // while Claude is thinking, the app keeps responding to "Hey Claude"
         // Like Meta AI: photo only if the question needs one – otherwise the camera stays off
-        let image = wantsImage(text) ? await photoForQuestion() : nil
+        let photos = await photosForQuestion(text)
         do {
-            let message = ClaudeBridge.Outgoing(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode, image: image)
-            if image != nil {
+            let message = ClaudeBridge.Outgoing(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode,
+                                                image: photos.first, moreImages: Array(photos.dropFirst()))
+            if !photos.isEmpty {
                 try await deliverPhoto(message)
+                askedWithPhotoAt = Date()
             } else {
                 try await bridge.sendQuestion(message)
             }
@@ -797,14 +859,145 @@ final class SessionViewModel: ObservableObject {
             changeVoiceRate(by: -Self.voiceRateStep)
         case .faster:
             changeVoiceRate(by: Self.voiceRateStep)
+        case .mode(let name):
+            guard let mode = mode(named: name) else { return }
+            modeManager.setActiveMode(mode)
+            speak("Modo \(mode.name.lowercased()).")
+        case .silent(let on):
+            setSilent(on)
+        case .addPhoto:
+            await collectPhoto()
+        case .dropPhotos:
+            dropPhotos()
+            goIdle()
         }
+    }
+
+    /// "Modo de uso …" is a question, not a command: only names of existing modes count
+    private func isKnown(_ command: VoiceCommand) -> Bool {
+        guard case .mode(let name) = command else { return true }
+        return mode(named: name) != nil
+    }
+
+    /// Other names of the built-in modes, above all for the way back out of the English one
+    private static let modeAliases: [String: [String]] = [
+        VisionMode.general.id: ["normal", "spanish", "espanol"],
+        VisionMode.study.id: ["study", "estudiar"],
+        VisionMode.english.id: ["english"],
+        VisionMode.chess.id: ["chess"],
+        VisionMode.translator.id: ["translator", "translate", "traduccion"],
+    ]
+
+    private func mode(named name: String) -> VisionMode? {
+        let wanted = VoiceCommand.plain(name)
+        return modeManager.allModes.first { mode in
+            let names = [VoiceCommand.plain(mode.name.lowercased())] + (Self.modeAliases[mode.id] ?? [])
+            return names.contains { wanted == $0 || wanted.hasPrefix("\($0) ") }
+        }
+    }
+
+    // MARK: - Silence and sounds
+
+    /// Silent: answers only on the screen, e.g. in class or on the bus
+    func setSilent(_ on: Bool) {
+        config.isSilent = on
+        if on {
+            speechManager.stopSpeaking()
+            Chime.shared.play(.watchOff)
+            notice = "En silencio: contesto solo en la pantalla"
+            goIdle()
+        } else {
+            speak("Listo, te hablo de nuevo.", followUp: false)
+        }
+    }
+
+    /// A soft tone now and then while Claude is working, so silence in the ear does not feel like a lost connection
+    private func setThinkingSound(_ on: Bool) {
+        thinkingTask?.cancel()
+        thinkingTask = nil
+        guard on, config.thinkingSound, !DemoMode.isActive else { return }
+        thinkingTask = Task { [weak self] in
+            var pause = Self.thinkingDelay
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.isProcessing else { return }
+                pause = Self.thinkingPause
+                if !self.config.isSilent, !self.speechManager.isSpeaking, self.speechManager.listenMode != .command { Chime.shared.play(.thinking) }
+            }
+        }
+    }
+
+    private func batteryChanged(to level: Int) {
+        if level >= Self.chargedBattery { warnedAboutBattery = false }
+        guard level > 0, level <= Self.lowBattery, !warnedAboutBattery, !DemoMode.isActive else { return }
+        warnedAboutBattery = true
+        let text = "A los lentes les queda \(level) por ciento de batería."
+        transcript.append(TranscriptMessage(role: .system, text: "🔋 \(text)"))
+        notice = text
+        Task { [weak self] in await self?.sayWhenQuiet(text) }
+    }
+
+    /// Waits until nobody is talking and no answer is on its way
+    private func sayWhenQuiet(_ text: String) async {
+        let deadline = Date().addingTimeInterval(Self.quietLimit)
+        while Date() < deadline {
+            let isBusy = speechManager.isSpeaking || speechManager.listenMode == .command || isProcessing || awaitsConfirmation || isInVideoCall
+            if !isBusy {
+                if chess.isRunning {
+                    sayChess(text)
+                } else {
+                    speak(text, followUp: false)
+                }
+                return
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
+    // MARK: - Several photos for one question
+
+    /// "Sumá una foto": takes it now, the next question goes out with all of them
+    func collectPhoto() async {
+        guard canTalk else {
+            notice = "Sin conexión con la PC"
+            return
+        }
+        if Date().timeIntervalSince(collectedAt) > Self.collectedValidity { collectedPhotos = [] }
+        guard collectedPhotos.count < Self.maxPhotos else {
+            speak("Ya tengo \(Self.maxPhotos) fotos. Preguntame.")
+            return
+        }
+        goIdle()
+        notice = "Sacando la foto…"
+        guard let photo = await takePhoto() else {
+            speak("No pude sacar la foto.")
+            return
+        }
+        collectedPhotos.append(photo)
+        collectedAt = Date()
+        speak(collectedPhotos.count == 1 ? "Una foto. Sumá otra o preguntame." : "\(collectedPhotos.count) fotos. Preguntame.")
+    }
+
+    func dropPhotos() {
+        collectedPhotos = []
+        notice = "Fotos descartadas"
+    }
+
+    /// Photos collected before, none if the question is about the one from just now, otherwise a fresh one if needed
+    private func photosForQuestion(_ text: String) async -> [Data] {
+        let collected = Date().timeIntervalSince(collectedAt) < Self.collectedValidity ? collectedPhotos : []
+        collectedPhotos = []
+        if !collected.isEmpty { return collected }
+        let hasJustAsked = Date().timeIntervalSince(askedWithPhotoAt) < Self.sameImageValidity
+        guard wantsImage(text), !(hasJustAsked && VisionIntent.isAboutLastImage(text)) else { return [] }
+        return await photoForQuestion().map { [$0] } ?? []
     }
 
     // MARK: - Voice
 
     private static let voiceRateStep = 0.05
 
-    private func repeatAnswer() {
+    func repeatAnswer() {
         speak(lastAnswer.isEmpty ? "Todavía no te dije nada." : lastAnswer)
     }
 
@@ -817,8 +1010,7 @@ final class SessionViewModel: ObservableObject {
     /// Say a sample with the chosen voice (Settings)
     func previewVoice() {
         guard speechManager.listenMode != .command, state != .thinking else { return }
-        isPreviewingVoice = true
-        speak("Hola, soy Claude. Así te voy a hablar por los lentes.")
+        speak("Hola, soy Claude. Así te voy a hablar por los lentes.", followUp: false, evenIfSilent: true)
     }
 
     // MARK: - Camera: live mode and warm-up
@@ -870,7 +1062,7 @@ final class SessionViewModel: ObservableObject {
         // No shutter sound either – it would come before every move.
         chess.takePicture = { [weak self] in
             guard let photo = await self?.captureWithLimit() else { return nil }
-            return PhotoScaler.shrink(photo)
+            return await Self.shrunk(photo)
         }
         chess.sendPicture = { [weak self] id, picture, isPressed in
             guard let self else { return }
@@ -881,8 +1073,10 @@ final class SessionViewModel: ObservableObject {
         chess.sendStop = { [weak self] review in try await self?.bridge.sendChessStop(review: review) }
         chess.say = { [weak self] text in self?.sayChess(text) }
         chess.sayMove = { [weak self] text in
-            self?.rayBanManager.finishCapture()
-            self?.speechManager.speakMove(text)
+            guard let self else { return }
+            self.rayBanManager.finishCapture()
+            guard !self.config.isSilent else { return }
+            self.speechManager.speakMove(text)
         }
         chess.onTrouble = { [weak self] in
             guard let self, !self.chess.looksOnPress, !self.config.glassesGestures else { return }
@@ -919,7 +1113,8 @@ final class SessionViewModel: ObservableObject {
     private func handleChess(_ event: ChessCoach.Event) {
         let wasRunning = chess.isRunning
         chess.handle(event)
-        if let text = event.text ?? event.say, event.say != nil {
+        let shown = chess.hintsOnly ? event.hint ?? event.text : event.text
+        if let text = shown ?? event.say, event.say != nil {
             transcript.append(TranscriptMessage(role: .system, text: "♟ \(text)"))
         }
         if wasRunning, !chess.isRunning { endChess() }
@@ -939,6 +1134,7 @@ final class SessionViewModel: ObservableObject {
     /// Only the move, nothing else – and the microphone stays off
     private func sayChess(_ text: String) {
         rayBanManager.finishCapture() // the glasses stay silent while their camera runs
+        guard !config.isSilent else { return }
         speechManager.bargeInEnabled = false
         speechManager.speak(text, detectsLanguage: false)
         speechManager.bargeInEnabled = config.wakeWordEnabled
@@ -1046,8 +1242,10 @@ final class SessionViewModel: ObservableObject {
     /// The frame is processed in memory and discarded – nothing is stored on the phone.
     private func sendWatchFrame() async {
         guard isConnected, !isProcessing, !speechManager.isSpeaking, speechManager.listenMode != .command else { return }
+        let side = watchSettings.maxDimension
+        // Scaling a picture takes long enough to be felt when done on the main thread
         guard let frame = await watchFrame(),
-              let prepared = WatchFrame.prepare(frame, maxDimension: watchSettings.maxDimension) else { return }
+              let prepared = await Task.detached(priority: .utility, operation: { WatchFrame.prepare(frame, maxDimension: side) }).value else { return }
         if let last = lastWatchSignature,
            WatchFrame.changePercent(from: last, to: prepared.signature) < watchSettings.minChangePercent {
             return
@@ -1097,10 +1295,15 @@ final class SessionViewModel: ObservableObject {
             }
         }
         guard let original = captured else { return nil }
-        let photo = PhotoScaler.shrink(original)
+        let photo = await Self.shrunk(original)
         lastPhoto = (original, Date())
         Chime.shared.play(.photo)
         return photo
+    }
+
+    /// Away from the main thread, so the screen does not stutter
+    private static func shrunk(_ photo: Data) async -> Data {
+        await Task.detached(priority: .userInitiated) { PhotoScaler.shrink(photo) }.value
     }
 
     /// Longest time a photo may take before the app goes on without it
@@ -1131,7 +1334,7 @@ final class SessionViewModel: ObservableObject {
     private func deliverPhoto(_ message: ClaudeBridge.Outgoing) async throws {
         do {
             try await bridge.sendPhoto(message)
-            photoNote("📸 Foto enviada")
+            photoNote(message.moreImages.isEmpty ? "📸 Foto enviada" : "📸 \(message.moreImages.count + 1) fotos enviadas")
         } catch {
             photoNote("❌ No pude enviar la foto: \(error.localizedDescription)")
             throw error
@@ -1171,15 +1374,29 @@ final class SessionViewModel: ObservableObject {
         if speechManager.listenMode != .command, !awaitsConfirmation, !speechManager.isSpeaking { speak(reply.text) }
     }
 
-    private func speak(_ text: String) {
+    private func speak(_ text: String, followUp: Bool = true, evenIfSilent: Bool = false) {
+        skipsFollowUp = !followUp
         rayBanManager.finishCapture() // the glasses stay silent while their camera runs
         speechManager.stopListening()
+        guard evenIfSilent || !config.isSilent else {
+            finishSilently()
+            return
+        }
         state = .speaking
         speechManager.speak(text)
     }
 
+    /// Instead of speaking: a tap in the hand – and a read-back still waits for the spoken confirmation
+    private func finishSilently() {
+        skipsFollowUp = false
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        state = restingState
+        if awaitsConfirmation { startListening(noSpeechTimeout: confirmListenTimeout) } else { goIdle() }
+    }
+
     /// A short spoken notice that expects no answer (e.g. "PC unreachable")
     private func announce(_ text: String) {
+        guard !config.isSilent else { return }
         speechManager.stopListening()
         speechManager.bargeInEnabled = false
         speechManager.speak(text)

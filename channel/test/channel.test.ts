@@ -572,6 +572,25 @@ describe('Memory', () => {
   })
 })
 
+describe('several photos', () => {
+  test('reach Claude in one question and are all discarded after the answer', async () => {
+    const { ws } = await openSocket()
+    const form = new FormData()
+    form.set('id', 'three-1')
+    form.set('text', 'Solve this')
+    form.set('source', 'rayban')
+    ;['image', 'image2', 'image3'].forEach(key => form.set(key, new Blob([FAKE_JPEG], { type: 'image/jpeg' }), 'photo.jpg'))
+    expect((await authed('/upload', { method: 'POST', body: form })).status).toBe(HTTP_ACCEPTED)
+    const { meta } = await notification('notifications/claude/channel', p => (p.meta as Record<string, string>).message_id === 'three-1') as { meta: Record<string, string> }
+    const paths = [meta.file_path, meta.file_path_2, meta.file_path_3].map(path => path ?? '')
+    expect(new Set(paths).size).toBe(3)
+    expect(paths.every(existsSync)).toBe(true)
+    await rpc('tools/call', { name: 'reply', arguments: { text: 'Done', reply_to: 'three-1' } })
+    await waitFor(() => paths.some(existsSync) ? undefined : true, 'photos discarded')
+    ws.close()
+  })
+})
+
 describe('attachments', () => {
   test('only files from the project folders and the save folder leave the PC', async () => {
     const outside = join(home, 'private.txt')
