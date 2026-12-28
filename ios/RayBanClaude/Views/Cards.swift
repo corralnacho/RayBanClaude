@@ -121,7 +121,7 @@ struct TimersBar: View {
                     .accessibilityLabel("\(timer.isAlarm ? "Alarma" : "Temporizador") \(timer.label), tocá para borrar")
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 24)
         }
     }
 
@@ -168,7 +168,7 @@ struct ActionConfirmationCard: View {
             Button(role: .cancel, action: onCancel) {
                 Text("Cancelar").frame(maxWidth: .infinity)
             }
-            .buttonStyle(HUDButtonStyle(color: .hudMuted))
+            .buttonStyle(HUDButtonStyle(color: .hudInk))
             if confirmation.options.count == 1 {
                 Text("Decí “confirmo” para aceptar. Cualquier otra cosa es un no.").font(.hudSmall(10)).foregroundStyle(Color.hudMuted)
             }
