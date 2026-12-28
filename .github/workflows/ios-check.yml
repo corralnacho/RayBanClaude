@@ -1,0 +1,70 @@
+# Opens the app in the simulator with sample data and tests the spoken commands. Screenshots go to the log.
+name: Check app
+on:
+  push:
+    branches: [version-1-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
+      - name: Spoken commands
+        run: |
+          mkdir t && cd t
+          { echo 'import Foundation'; sed -n '/^enum VoiceCommand/,$p' ../ios/RayBanClaude/Services/LiveWatch.swift; sed '1d' ../ios/RayBanClaude/Services/VisionIntent.swift; cat ../.github/check-commands.swift; } > main.swift
+          swiftc main.swift -o check && ./check
+          mkdir ../t2 && cd ../t2
+          sed -e '/@MainActor/,$d' -e 's/^import UIKit/import Foundation/' ../ios/RayBanClaude/Services/VideoCall.swift > VideoCall.swift && echo "}" >> VideoCall.swift
+          swiftc -parse-as-library ../ios/RayBanClaude/Services/ChessCoach.swift VideoCall.swift ../.github/check-chess.swift -o chess && ./chess
+      - name: Build
+        run: |
+          brew install xcodegen >/dev/null 2>&1
+          cd ios && xcodegen generate >/dev/null
+          xcodebuild -project RayBanClaude.xcodeproj -scheme RayBanClaude -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO ARCHS=x86_64 build > build.log 2>&1 || { grep "error:" build.log; exit 1; }
+      - name: Screenshots
+        run: |
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("^iPhone [0-9]+ Pro$"))] | last | .udid')
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b >/dev/null
+          APP=com.raybanclaude.app
+          xcrun simctl install "$UDID" ios/build/Build/Products/Debug-iphonesimulator/RayBanClaude.app
+          shoot() {
+            NAME=$1; shift
+            xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
+            xcrun simctl launch "$UDID" $APP "$@"
+            sleep $WAIT
+            xcrun simctl io "$UDID" screenshot shot.png >/dev/null 2>&1
+            xcrun simctl spawn "$UDID" launchctl list | grep -q "$APP" && echo "ALIVE $NAME" || echo "CRASHED $NAME"
+            sips -Z 1100 -s format jpeg -s formatOptions 55 shot.png --out shot.jpg >/dev/null
+            echo "BEGIN $NAME"; base64 -b 3000 -i shot.jpg; echo "END $NAME"
+          }
+          WAIT=40 shoot warmup -demo
+          for LOOK in light dark; do
+            xcrun simctl ui "$UDID" appearance $LOOK
+            WAIT=9 shoot talk_$LOOK -demo
+            WAIT=9 shoot listening_$LOOK -demo -demoListening
+            WAIT=9 shoot study_$LOOK -demo -demoSuggestions
+            WAIT=9 shoot chess_$LOOK -demo -demoChess
+            WAIT=9 shoot hints_$LOOK -demo -demoChess -demoHints
+            WAIT=9 shoot setup_$LOOK -demo -demoChessSetup
+            WAIT=9 shoot settings_$LOOK -demo -demoSettings
+            WAIT=9 shoot history_$LOOK -demo -demoHistory
+            WAIT=9 shoot confirm_$LOOK -demo -demoConfirm -demoPhoto
+          done
+          SMALL=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("SE|mini|16e|17e"))] | first | .udid // empty')
+          if [ -n "$SMALL" ]; then
+            xcrun simctl shutdown "$UDID"; UDID=$SMALL; xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b >/dev/null
+            xcrun simctl install "$UDID" ios/build/Build/Products/Debug-iphonesimulator/RayBanClaude.app
+            WAIT=40 shoot warmsmall -demo
+            WAIT=9 shoot talk_small -demo -demoConfirm
+            WAIT=9 shoot chess_small -demo -demoChess
+          fi
+          find ~/Library/Logs/DiagnosticReports -name 'RayBan*' | head
